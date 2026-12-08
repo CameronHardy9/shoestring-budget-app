@@ -1,3 +1,3 @@
-- [Security rulings](project_security_rulings.md): rulings and deviations (2026-11-12 to 12-08): MFA risk, backups, RLS, CSP + CSSOM, SAFE_MESSAGES, GHCR, checkbook
-- [Review hotspots](project_review_hotspots.md): recurring weak spots (token chains, bundle order, SDK fields, revspecs, OIDC sub, CI caches, trigger exceptions)
+- [Security rulings](project_security_rulings.md): rulings and deviations (2026-11-12 to 12-08): MFA risk, backups, RLS, CSP + CSSOM, SAFE_MESSAGES, GHCR, publish job, checkbook
+- [Review hotspots](project_review_hotspots.md): recurring weak spots (token chains, bundle order, SDK fields, parser rewrites, revspecs, hop paths, OIDC sub, CI caches, trigger exceptions)
 - [Findings delivery](feedback_findings_delivery.md): use Edit on FINDINGS.md; if a write is refused, return the content as text and don't work around it

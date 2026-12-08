@@ -16,5 +16,7 @@ metadata:
 - **Sentry v11 (`@sentry/node` 11.10.0, 2026-11-16):** `sendDefaultPii` no longer exists; `dataCollection` replaced it and its defaults are PERMISSIVE (headers, cookies, bodies, userInfo, frame vars all on), so every field is set off explicitly. `beforeSendTransaction` is ignored (spans stream) and warns. There is no `@sentry/node-core` in v11. `@sentry/node` depends on `@sentry/bundler-plugins` (15 MB `sentry` CLI, oxc-parser, glob@13 with moderate CVEs), so it is a **devDependency bundled by rolldown into a lazy chunk** (build-options externalizes only `dependencies`); scripts/build.test.ts runs the bundled SDK under `node --enable-source-maps`.
 - Sentry tests: assert on the wire via `Sentry.createTransport(options, req => record(req.body))`; envelope `sent_at` contains today's date, so never use the current month as a "must not leak" fixture.
 - **`make check` needs `pnpm` on PATH** (it refuses otherwise). Without `corepack enable`, put a shim `exec corepack pnpm "$@"` in the scratchpad and prepend it to PATH.
+- **Formatter hook reformats the WHOLE file on Edit** (wraps long lines). For small fixes in an existing file, apply the change via python/sed in Bash to keep the diff minimal.
+- **Bundled-chunk text checks false-positive on preserved JSDoc** (Sentry 11.20 server-utils has `import * as Sentry from "@sentry/node"` in a comment). Assert externals via rolldown `chunk.imports`/`dynamicImports`, not `chunk.code` regexes. rolldown 1.3.4 types sourcemap `sources` as `(string|null)[]`.
 
 Related: [[phase-a-status]]
