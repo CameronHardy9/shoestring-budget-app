@@ -1,2 +1,2 @@
-- [Backend gotchas](gotchas.md) — formatter \u, fetch Host, Semgrep strings, safe deps, Sentry v11 (no sendDefaultPii, permissive dataCollection)
+- [Backend gotchas](gotchas.md) — formatter \u + whole-file reformat, fetch Host, Semgrep strings, safe deps, Sentry v11, chunk JSDoc false positives
 - [Backend status](phase-a-status.md) — all ops; reserve-first limits, F-58, Sentry + F-59..62 (2026-11-17); still open

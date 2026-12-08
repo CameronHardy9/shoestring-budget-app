@@ -63,7 +63,11 @@ describe("production build", () => {
     const all = chunks.map((c) => c.code).join("\n");
     expect(all).toMatch(/import\("\.\/[^"]*esm-[^"]*\.js"\)|import\("\.\/chunks\/[^"]*"\)/);
     expect(all).toMatch(/from "@node-rs\/argon2"/); // native: external
-    expect(all).not.toMatch(/from "@sentry\/|oxc-parser|minimatch/);
+    // Externals from rolldown's import metadata, not the code text: bundled SDK
+    // JSDoc examples contain `import * as Sentry from "@sentry/node"` (11.20+).
+    const externals = chunks.flatMap((c) => [...c.imports, ...c.dynamicImports]);
+    expect(externals).toContain("@node-rs/argon2");
+    expect(externals.filter((i) => /^(@sentry\/|oxc-parser(\/|$)|minimatch(\/|$))/.test(i))).toEqual([]);
   }, 60_000);
 
   // F-61: anything bundled into dist/ is a runtime dependency for advisory
@@ -79,6 +83,7 @@ describe("production build", () => {
     for (const chunk of res.output) {
       if (chunk.type !== "chunk") continue;
       for (const source of chunk.map?.sources ?? []) {
+        if (source === null) continue; // no original file to attribute (rolldown types allow null)
         const at = source.lastIndexOf("node_modules/");
         if (at === -1) continue; // own source or a workspace package (db/)
         const [scope, name] = source.slice(at + "node_modules/".length).split("/");
