@@ -206,15 +206,20 @@ describe("household B cannot reach household A", () => {
       amountCents: 700,
     });
     const res = record(
-      await h.b.client.get<{ items: unknown[]; nextCursor: null }>(
-        `/budgets/${h.budgetB.id}/transactions`,
-        {
-          query: { categoryId: h.catA },
-        },
-      ),
+      await h.b.client.get<{
+        items: unknown[];
+        nextCursor: null;
+        runningBalances: null;
+      }>(`/budgets/${h.budgetB.id}/transactions`, {
+        query: { categoryId: h.catA },
+      }),
     );
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ items: [], nextCursor: null });
+    expect(res.body).toEqual({
+      items: [],
+      nextCursor: null,
+      runningBalances: null,
+    });
     expectNoLeak();
   });
 

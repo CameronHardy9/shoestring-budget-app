@@ -21,6 +21,9 @@ Traps found while writing the initial migrations (2026-11-13); all are now cover
 - Test flake: pg Pool.end() resolves before its sockets close; DROP DATABASE WITH (FORCE) right after kills them and the pool re-emits 57P01 as an unhandled error. testing/dispose now waits for pg_stat_activity to clear first.
 - Bulk-loading test data: `SET LOCAL session_replication_role = replica` as superuser skips the deferred split triggers.
 
+- Version-trigger exceptions (ADR-0011, 2026-12-08): a BEFORE UPDATE trigger `WHEN (OLD.x IS NOT DISTINCT FROM NEW.x OR (to_jsonb(OLD) - 'x') IS DISTINCT FROM (to_jsonb(NEW) - 'x'))` skips only a real x-only change; a no-op UPDATE still bumps, so the DAL writer must filter to rows whose state changes. Running balances newest-first: a keyset cursor applied BEFORE the window is still correct (balance depends only on older rows); only a LIMIT before the window breaks it, so mutation-test with a small page limit, not the cursor.
+- Iterating on db tests outside `make test`: a helper that `cd`s into the repo and writes its env file via `$(dirname "$0")` drops throwaway DB passwords into the repo root. Write such files to an absolute scratch path.
+
 **Why:** each cost a debugging round; the contract's literal wording (RESTRICT) does not work with its own cascade rules.
 **How to apply:** check these before writing new triggers, FKs with cascades, or down sections. Related: [[schema-conventions]].
 

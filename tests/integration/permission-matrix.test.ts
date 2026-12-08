@@ -159,6 +159,38 @@ describe("budget-scoped operation × caller (auth.md §13)", () => {
   );
 });
 
+describe("checkbook mode (ADR-0011, auth.md §13)", () => {
+  it("PATCH /budgets/{b} with only checkbookEnabled: member 403 FORBIDDEN, non-member 404, owner 200; the member's attempt changes nothing", async () => {
+    const w = await seedWorld();
+    const path = `/budgets/${w.budget.id}`;
+    const body = { checkbookEnabled: true, version: w.budget.record.version };
+    expectAnswer(await w.member.client.patch(path, body), 403, "FORBIDDEN");
+    expectAnswer(await w.outsider.client.patch(path, body), 404, "NOT_FOUND");
+    const after = await dal().budgets.getBudget(w.budget.scope);
+    expect(after).toMatchObject({
+      checkbookEnabled: false,
+      version: w.budget.record.version,
+    });
+    expectAnswer(await w.owner.client.patch(path, body), 200);
+  });
+
+  it("PUT …/settled: member and owner allowed (also with the mode off), non-member 404 and nothing changes", async () => {
+    const w = await seedWorld();
+    const path = `/budgets/${w.budget.id}/transactions/${w.tx.id}/settled`;
+    expectAnswer(
+      await w.outsider.client.put(path, { settled: true }),
+      404,
+      "NOT_FOUND",
+    );
+    expect(
+      (await dal().transactions.getTransaction(w.budget.scope, w.tx.id))
+        .settled,
+    ).toBe(false);
+    expectAnswer(await w.member.client.put(path, { settled: true }), 200);
+    expectAnswer(await w.owner.client.put(path, { settled: false }), 200);
+  });
+});
+
 describe("removeMember: self only for members (auth.md §13)", () => {
   it("a member cannot remove the owner or another member (403 FORBIDDEN)", async () => {
     const w = await seedWorld();

@@ -1142,7 +1142,11 @@ paths:
     patch:
       tags: [budgets]
       operationId: updateBudget
-      summary: Rename or change timezone (owner only).
+      summary: Rename, change timezone or switch checkbook mode (owner only).
+      description: |
+        A member gets 403 FORBIDDEN for every field, `checkbookEnabled`
+        included. Switching checkbook mode off keeps every transaction's
+        `settled` value (ADR-0011).
       security:
         - sessionCookie: []
           csrfToken: []
@@ -1623,6 +1627,12 @@ paths:
         used with another budget or other filters, or tampered with, is 400
         VALIDATION_FAILED (`query.cursor`, `invalid_value`). A `categoryId` filter
         that is not a category of this budget returns an empty page.
+
+        Checkbook mode (ADR-0011): `runningBalances` is an array exactly when the
+        budget has `checkbookEnabled`, `month` is given and `categoryId` is not;
+        otherwise it is null. Each balance is computed over the whole month,
+        independent of `limit` and `cursor`, so every page (including the first
+        item of a later page) is correct on its own.
       x-session: active
       x-reauth: false
       x-budget-role: member
@@ -1782,6 +1792,44 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        default: { $ref: "#/components/responses/Error" }
+  /budgets/{budgetId}/transactions/{transactionId}/settled:
+    parameters:
+      - $ref: "#/components/parameters/BudgetId"
+      - $ref: "#/components/parameters/TransactionId"
+    put:
+      tags: [transactions]
+      operationId: setTransactionSettled
+      summary: Mark a transaction settled (posted at the bank) or not (checkbook mode).
+      description: |
+        Sets the absolute state, so repeating a request is harmless. Settling an
+        already settled transaction keeps its original settled time. Does not
+        take or change `version`, `updatedAt` or `updatedByUserId`, so it never
+        causes VERSION_CONFLICT for an edit in progress; the edit keeps the
+        settled state. Allowed whether or not checkbook mode is on (ADR-0011).
+        A soft-deleted transaction is 404 NOT_FOUND.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      x-session: active
+      x-reauth: false
+      x-budget-role: member
+      x-error-codes: [NOT_FOUND]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TransactionSettledUpdate" }
+      responses:
+        "200":
+          description: The transaction's current state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Transaction" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         default: { $ref: "#/components/responses/Error" }
 
 components:
@@ -2555,6 +2603,7 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 60 }
         timezone: { $ref: "#/components/schemas/Timezone" }
+        checkbookEnabled: { type: boolean }
         version: { $ref: "#/components/schemas/Version" }
     Budget:
       type: object
@@ -2569,6 +2618,7 @@ components:
           memberCount,
           today,
           currentMonth,
+          checkbookEnabled,
           createdAt,
           updatedAt,
           version,
@@ -2586,6 +2636,9 @@ components:
         currentMonth:
           $ref: "#/components/schemas/Month"
           description: Current month in the budget timezone, at response time.
+        checkbookEnabled:
+          type: boolean
+          description: Checkbook mode (ADR-0011). False for a new budget; only the owner changes it.
         createdAt: { $ref: "#/components/schemas/Timestamp" }
         updatedAt: { $ref: "#/components/schemas/Timestamp" }
         version: { $ref: "#/components/schemas/Version" }
@@ -2929,6 +2982,7 @@ components:
           payee,
           memo,
           splits,
+          settled,
           createdByUserId,
           updatedByUserId,
           createdAt,
@@ -2955,6 +3009,12 @@ components:
           maxItems: 20
           description: Ordered by amount descending, then categoryId.
           items: { $ref: "#/components/schemas/TransactionSplit" }
+        settled:
+          type: boolean
+          description: |
+            Posted at the bank (checkbook mode, ADR-0011). False on create; changed
+            only by setTransactionSettled; kept by edits and when checkbook mode
+            is switched off.
         createdByUserId:
           type: [string, "null"]
           format: uuid
@@ -2968,7 +3028,7 @@ components:
     TransactionPage:
       type: object
       additionalProperties: false
-      required: [items, nextCursor]
+      required: [items, nextCursor, runningBalances]
       properties:
         items:
           type: array
@@ -2979,6 +3039,36 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Cursor"
             - type: "null"
+        runningBalances:
+          description: |
+            Checkbook mode only (conditions in listTransactions). When an array,
+            it has one entry per item, in the same order
+            (`runningBalances[i].transactionId == items[i].id`).
+          oneOf:
+            - type: array
+              maxItems: 100
+              items: { $ref: "#/components/schemas/RunningBalance" }
+            - type: "null"
+    RunningBalance:
+      type: object
+      additionalProperties: false
+      required: [transactionId, balanceCents]
+      properties:
+        transactionId: { $ref: "#/components/schemas/Uuid" }
+        balanceCents:
+          $ref: "#/components/schemas/SignedCents"
+          description: |
+            Budget left after this transaction (ADR-0011): the month's planned
+            expense total minus the expense-category net of every transaction in
+            the month up to and including this one, in `date ASC, id ASC` order.
+            The newest transaction's value equals the month summary's
+            `totals.expense.remainingCents`. Negative = overspent.
+    TransactionSettledUpdate:
+      type: object
+      additionalProperties: false
+      required: [settled]
+      properties:
+        settled: { type: boolean }
 
     OwnershipTransfer:
       type: object

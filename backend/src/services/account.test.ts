@@ -262,6 +262,7 @@ describe("deleted budgets (ADR-0010, F-36, F-37)", () => {
     memberCount: 2,
     today: "2026-11-13",
     currentMonth: "2026-11",
+    checkbookEnabled: false,
     createdAt: T0,
     updatedAt: T0,
     version: 4,

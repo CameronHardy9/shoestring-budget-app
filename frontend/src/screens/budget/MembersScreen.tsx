@@ -1,11 +1,13 @@
 // /budgets/{budgetId}/members (task 11, J6; email link for
 // invitation_accepted and ownership_transferred). Everyone sees the members.
 // The owner invites (re-auth), revokes invitations, removes members, transfers
-// ownership (re-auth), renames the budget or changes its time zone, and deletes
-// it (re-auth; restorable for 30 days). A member can leave. The server enforces
-// every rule; the screen only offers what the role allows.
+// ownership (re-auth), renames the budget or changes its time zone, switches
+// checkbook mode (ADR-0011), and deletes it (re-auth; restorable for 30 days).
+// A member can leave, and sees whether checkbook mode is on. The server
+// enforces every rule; the screen only offers what the role allows.
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { SwitchButton, SwitchField, Text } from "react-aria-components";
 import { api, unwrap } from "../../api/client.ts";
 import { ApiError } from "../../api/errors.ts";
 import { mapFieldErrors } from "../../api/messages.ts";
@@ -13,6 +15,7 @@ import type { Schemas } from "../../api/types.ts";
 import { useMe } from "../../app/auth.tsx";
 import {
   invalidateBudget,
+  keys,
   moreKeys,
   useBudgetInvitations,
   useMembers,
@@ -22,6 +25,7 @@ import { navigate } from "../../app/router.tsx";
 import { useToast } from "../../app/toast.tsx";
 import { useAction } from "../../app/useAction.ts";
 import { Button } from "../../components/Button.tsx";
+import { cx } from "../../components/cx.ts";
 import { ConfirmDialog } from "../../components/ConfirmDialog.tsx";
 import { Section } from "../../components/Section.tsx";
 import {
@@ -283,6 +287,102 @@ function BudgetDetails({ budget }: { budget: Schemas["Budget"] }) {
   );
 }
 
+const CHECKBOOK_DESCRIPTION =
+  "Tick transactions as they post at your bank, and see what's left after each one.";
+
+/**
+ * Owner only: checkbook mode on or off, saved at once (updateBudget with the
+ * budget's version). The switch shows the new position while it saves and
+ * goes back if that fails. Not keyed by version, so a conflict message stays
+ * while the latest budget loads.
+ */
+function CheckbookSwitch({ budget }: { budget: Schemas["Budget"] }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const action = useAction();
+  const [target, setTarget] = useState<boolean | null>(null);
+  const selected = target ?? budget.checkbookEnabled;
+  const conflict =
+    action.error instanceof ApiError &&
+    action.error.code === "VERSION_CONFLICT";
+  const change = (next: boolean) => {
+    if (action.busy) return;
+    setTarget(next);
+    void action.run(async () => {
+      try {
+        const saved = await unwrap(
+          api.PATCH("/budgets/{budgetId}", {
+            params: { path: { budgetId: budget.id } },
+            body: { version: budget.version, checkbookEnabled: next },
+          }),
+        );
+        // The new version at once, then everything that shows the mode
+        // (the budget, its transaction lists with their balances).
+        client.setQueryData(keys.budget(budget.id), saved);
+        setTarget(null);
+        toast(next ? "Checkbook mode is on" : "Checkbook mode is off");
+        await invalidateBudget(client, budget.id);
+      } catch (error) {
+        setTarget(null);
+        // Someone changed the budget: load the latest (and its version).
+        if (error instanceof ApiError && error.code === "VERSION_CONFLICT")
+          await invalidateBudget(client, budget.id);
+        throw error;
+      }
+    });
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <SwitchField
+        isSelected={selected}
+        onChange={change}
+        className="flex flex-col gap-1"
+      >
+        <SwitchButton
+          className="group flex min-h-touch cursor-pointer items-center justify-between gap-3 rounded-md"
+          data-testid="checkbook-switch"
+        >
+          {({ isSelected }) => (
+            <>
+              <span className="text-base font-medium text-fg">
+                Checkbook mode
+              </span>
+              {/* The thumb's side shows the state, not only the colour. */}
+              <span
+                className={cx(
+                  "flex h-7 w-12 shrink-0 items-center rounded-full border-2 p-0.5 transition-colors",
+                  isSelected
+                    ? "justify-end border-fab bg-fab"
+                    : "justify-start border-line-strong bg-surface",
+                )}
+              >
+                <span
+                  className={cx(
+                    "size-5 rounded-full transition-transform group-data-[pressed]:scale-90",
+                    isSelected ? "bg-on-fab" : "bg-line-strong",
+                  )}
+                />
+              </span>
+            </>
+          )}
+        </SwitchButton>
+        <Text slot="description" className="text-sm text-fg-muted">
+          {CHECKBOOK_DESCRIPTION} Shown on Transactions, for everyone in this
+          budget.
+        </Text>
+      </SwitchField>
+      {conflict ? (
+        <p role="alert" className="text-sm text-fg">
+          Someone changed the budget just now. The latest is loaded; switch
+          again if you still want this change.
+        </p>
+      ) : (
+        <FormError error={action.error} />
+      )}
+    </div>
+  );
+}
+
 export default function MembersScreen() {
   const { budget } = useCurrentBudget();
   const me = useMe();
@@ -497,6 +597,9 @@ export default function MembersScreen() {
           <Section title="Budget" id="budget-heading">
             <BudgetDetails key={budget.version} budget={budget} />
           </Section>
+          <Section title="Checkbook" id="checkbook-heading">
+            <CheckbookSwitch budget={budget} />
+          </Section>
           <Section title="Delete budget" id="delete-heading">
             <p className="text-sm text-fg-muted">
               Deletes it for every member. You can undo this for 30 days.
@@ -514,12 +617,25 @@ export default function MembersScreen() {
           </Section>
         </>
       ) : (
-        <Section title="Budget" id="budget-heading">
-          <p className="text-sm text-fg">
-            Time zone: {budget.timezone.replace(/_/g, " ")}. Only the owner can
-            rename the budget or change its time zone.
-          </p>
-        </Section>
+        <>
+          <Section title="Budget" id="budget-heading">
+            <p className="text-sm text-fg">
+              Time zone: {budget.timezone.replace(/_/g, " ")}. Only the owner
+              can rename the budget or change its time zone.
+            </p>
+          </Section>
+          <Section title="Checkbook" id="checkbook-heading">
+            <p className="text-sm text-fg" data-testid="checkbook-status">
+              Checkbook mode is{" "}
+              <strong className="font-semibold">
+                {budget.checkbookEnabled ? "on" : "off"}
+              </strong>
+              . Only the owner can switch it{" "}
+              {budget.checkbookEnabled ? "off" : "on"}.
+            </p>
+            <p className="text-sm text-fg-muted">{CHECKBOOK_DESCRIPTION}</p>
+          </Section>
+        </>
       )}
 
       {dialog ? (

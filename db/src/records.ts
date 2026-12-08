@@ -24,6 +24,8 @@ export interface BudgetRecord {
   /** Today in the budget timezone at the app clock's current instant. */
   today: CalendarDate;
   currentMonth: Month;
+  /** Checkbook mode (ADR-0011); changed only by the owner via updateBudget. */
+  checkbookEnabled: boolean;
   createdAt: Date;
   updatedAt: Date;
   version: number;
@@ -132,6 +134,11 @@ export interface TransactionRecord {
   memo: string | null;
   /** Ordered by amount descending, then categoryId. */
   splits: SplitRecord[];
+  /**
+   * Posted at the bank (ADR-0011): `settled_at IS NOT NULL`. Changed only by
+   * setTransactionSettled, which never changes version/updatedAt/updatedByUserId.
+   */
+  settled: boolean;
   createdByUserId: string | null;
   updatedByUserId: string | null;
   createdAt: Date;
@@ -145,10 +152,27 @@ export interface TransactionPosition {
   id: string;
 }
 
+/** Checkbook running balance of one listed transaction (ADR-0011). */
+export interface RunningBalanceRecord {
+  transactionId: string;
+  /**
+   * Sensitive. Budget left after this transaction: the month's planned expense
+   * total minus the expense-category net of every transaction in the month up
+   * to and including this one (date ASC, id ASC). Negative = overspent.
+   */
+  balanceCents: number;
+}
+
 export interface TransactionPage {
   items: TransactionRecord[];
   /** Position of the last item when another page exists, else null. */
   next: TransactionPosition | null;
+  /**
+   * One entry per item, same order (`runningBalances[i].transactionId ===
+   * items[i].id`), when the caller asked with `runningBalances: true`;
+   * otherwise null (and not computed).
+   */
+  runningBalances: RunningBalanceRecord[] | null;
 }
 
 export interface CategorySummaryRecord {

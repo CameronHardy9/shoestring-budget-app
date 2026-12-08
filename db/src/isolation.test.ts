@@ -193,6 +193,23 @@ const CASES: Record<string, (dal: Dal, s: BudgetScope) => Promise<unknown>> = {
       (await dal.transactions.listTransactions(s, { categoryId: bCat() }))
         .items,
     ).toEqual([]);
+    // Checkbook list: A has no November transactions; B's must not appear.
+    expect(
+      await dal.transactions.listTransactions(s, {
+        month: "2026-11",
+        runningBalances: true,
+      }),
+    ).toEqual({ items: [], next: null, runningBalances: [] });
+  },
+  setTransactionSettled: async (dal, s) => {
+    await expectDalError(
+      dal.transactions.setTransactionSettled(s, txB.id, true),
+      "NOT_FOUND",
+    );
+    await expectDalError(
+      dal.transactions.setTransactionSettled(s, txB.id, false),
+      "NOT_FOUND",
+    );
   },
   createTransaction: async (dal, s) =>
     expectDalError(
@@ -275,6 +292,27 @@ describe("two-household isolation", () => {
       expect(await snapshot()).toBe(snapshotB);
     });
   }
+
+  it("running balances use only A's plan and splits", async () => {
+    // Both budgets have the same November plan (70,000 of expense) and B has
+    // a 4,200 grocery outflow in November; A gets one of 1,000. Any leak of
+    // B's plan or splits would change A's balance.
+    const { value } = await t.dal.transactions.createTransaction(A.scope, {
+      date: "2026-11-20",
+      direction: "outflow",
+      amountCents: 1000,
+      splits: [{ categoryId: A.categories.Groceries ?? "", amountCents: 1000 }],
+    });
+    const page = await t.dal.transactions.listTransactions(A.scope, {
+      month: "2026-11",
+      runningBalances: true,
+    });
+    expect(page.runningBalances).toEqual([
+      { transactionId: value.id, balanceCents: 69_000 },
+    ]);
+    expect(page.items.map((x) => x.id)).toEqual([value.id]);
+    expect(await snapshot()).toBe(snapshotB);
+  });
 
   it("deleteBudget only touches A", async () => {
     const tmp = await newBudget(t.dal, A.scope.userId, [], "Disposable A");

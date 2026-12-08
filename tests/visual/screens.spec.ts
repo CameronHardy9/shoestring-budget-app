@@ -1,5 +1,6 @@
 // Key screens, light and dark, at two phone sizes (task 6): sign-in, overview,
-// quick-add, quick-add split, transactions, categories. Deterministic: the
+// quick-add, quick-add split, transactions, transactions in checkbook mode
+// (ADR-0011), categories. Deterministic: the
 // server clock is frozen (DEFAULT_NOW), the browser clock is fixed to the same
 // instant, data and names are fixed, animations and the caret are off, and
 // fonts are self-hosted and awaited.
@@ -104,7 +105,7 @@ async function snap(
   csp.take(isScreenshotStyle);
 }
 
-async function household(page: Page): Promise<{ id: string }> {
+async function household(page: Page): Promise<{ id: string; api: ApiClient }> {
   const email = "robin.visual@example.test";
   const api = new ApiClient("visual");
   const signup = await api.post("/auth/signup", {
@@ -152,7 +153,48 @@ async function household(page: Page): Promise<{ id: string }> {
     expect(r.status).toBe(201);
   }
   await signInAs(page, email);
-  return { id };
+  return { id, api };
+}
+
+/** A 40-character payee (ordinary words). */
+const LONG_PAYEE = "Northside Electric and Water Utility Co.";
+
+/**
+ * Checkbook mode (ADR-0011) on top of household(): one more Utilities bill
+ * today with a 40-character payee that takes the month over budget (the only
+ * "over" balance: $62.96, not settled); everything else settled (green), so
+ * even the iPhone SE's first screen shows both kinds. Same-day order is creation order (UUIDv7, monotonic), so the
+ * bill is the newest row.
+ */
+async function checkbook(b: { id: string; api: ApiClient }): Promise<void> {
+  const { api, id } = b;
+  const budget = await api.get<{ version: number }>(`/budgets/${id}`);
+  const on = await api.patch(`/budgets/${id}`, {
+    checkbookEnabled: true,
+    version: budget.body.version,
+  });
+  expect(on.status).toBe(200);
+  const cats = await api.get<{ items: { id: string; name: string }[] }>(`/budgets/${id}/categories`);
+  const utilities = cats.body.items.find((c) => c.name === "Utilities")!.id;
+  const bill = await api.post(
+    `/budgets/${id}/transactions`,
+    {
+      date: "2026-11-16",
+      direction: "outflow",
+      amountCents: 60_000,
+      payee: LONG_PAYEE,
+      splits: [{ categoryId: utilities, amountCents: 60_000 }],
+    },
+    { idempotencyKey: randomUUID() },
+  );
+  expect(bill.status).toBe(201);
+  const list = await api.get<{ items: { id: string; date: string; payee: string | null }[] }>(
+    `/budgets/${id}/transactions`,
+  );
+  for (const t of list.body.items.filter((x) => x.date <= "2026-11-15" || x.payee === "Bakery")) {
+    const r = await api.put(`/budgets/${id}/transactions/${t.id}/settled`, { settled: true });
+    expect(r.status).toBe(200);
+  }
 }
 
 for (const scheme of ["light", "dark"] as const) {
@@ -224,6 +266,22 @@ for (const scheme of ["light", "dark"] as const) {
       await page.goto(`/budgets/${b.id}/transactions`);
       await expect(page.getByTestId("transaction-row")).toHaveCount(9);
       await snap(page, cspViolations, `transactions-${scheme}.png`);
+    });
+
+    test("transactions, checkbook mode", async ({ page, cspViolations }) => {
+      expect(LONG_PAYEE).toHaveLength(40);
+      const b = await household(page);
+      await checkbook(b);
+      await page.goto(`/budgets/${b.id}/transactions`);
+      const rows = page.getByTestId("checkbook-row");
+      await expect(rows).toHaveCount(10);
+      await expect(rows.first()).toContainText(LONG_PAYEE);
+      await expect(rows.and(page.locator('[data-settled="true"]'))).toHaveCount(9);
+      await expect(page.getByTestId("running-balance")).toHaveCount(10);
+      await expect(page.locator('[data-over="true"]')).toHaveCount(1);
+      await expect(rows.first().getByTestId("running-balance")).toHaveText("$62.96 over");
+      await expect(rows.first()).toHaveAttribute("data-settled", "false");
+      await snap(page, cspViolations, `transactions-checkbook-${scheme}.png`);
     });
 
     test("categories", async ({ page, cspViolations }) => {

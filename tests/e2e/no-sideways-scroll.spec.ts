@@ -75,9 +75,11 @@ async function newBudget(api: ApiClient, body: object): Promise<string> {
 }
 
 /** The whole data set, through the API only. Returns the budget and its IDs. */
-async function household(
-  page: Page,
-): Promise<{ id: string; category: (name: string) => string }> {
+async function household(page: Page): Promise<{
+  id: string;
+  category: (name: string) => string;
+  owner: ApiClient;
+}> {
   const email = longEmail("o");
   const memberEmail = uniqueEmail("partner");
   const [owner, member] = await Promise.all([
@@ -164,7 +166,7 @@ async function household(
   ok(await member.post(`/me/invitations/${joined}/accept`), 200);
   await enrollPasskey(owner, PASSKEY);
   await signInAs(page, email);
-  return { id, category };
+  return { id, category, owner };
 }
 
 const OWNER_OF_FAILURE = "(owner: frontend-engineer)";
@@ -334,6 +336,40 @@ test.describe("long names and large amounts", () => {
       page.getByRole("heading", { name: `No ${EMPTY} transactions` }),
     ).toBeVisible();
     await checkAll(page, "Transactions, filter with nothing in it");
+
+    // Checkbook mode (ADR-0011): a checkbox and a balance on every row, and
+    // the 100-character payee's row settled (green).
+    const { version } = ok(
+      await b.owner.get<{ version: number }>(`/budgets/${b.id}`),
+      200,
+    );
+    ok(
+      await b.owner.patch(`/budgets/${b.id}`, {
+        checkbookEnabled: true,
+        version,
+      }),
+      200,
+    );
+    const { items } = ok(
+      await b.owner.get<{ items: { id: string; payee: string | null }[] }>(
+        `/budgets/${b.id}/transactions`,
+      ),
+      200,
+    );
+    const long = items.find((t) => t.payee === PAYEE)!;
+    ok(
+      await b.owner.put(`/budgets/${b.id}/transactions/${long.id}/settled`, {
+        settled: true,
+      }),
+      200,
+    );
+    await page.goto(`${base}/transactions`);
+    await expect(page.getByTestId("checkbook-row")).toHaveCount(4);
+    await expect(page.getByTestId("running-balance")).toHaveCount(4);
+    await expect(
+      page.getByTestId("checkbook-row").filter({ hasText: PAYEE }),
+    ).toHaveAttribute("data-settled", "true");
+    await checkAll(page, "Transactions, checkbook mode");
 
     await page.goto(`${base}/categories`);
     await expect(page.getByTestId("category-row")).toHaveCount(7);

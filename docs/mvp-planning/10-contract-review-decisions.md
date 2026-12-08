@@ -202,3 +202,16 @@ Root cause (debugger): tapping a chip or button moves focus off the text field, 
 | Character limits for new text (form fields only; contract, server and database unchanged) | **Category 24, payee 30, budget name 30, display name 30, memo 200.** Longer text already saved stays as it is and must remain editable. **Next release**, own PR. |
 | Members at 320 px: buttons below the name | **Accepted.** |
 | Overflow at 150-200% text size (pre-existing) | **Own task, later.** |
+
+## Checkbook feature (2026-12-08)
+Owner request: a per-budget "checkbook" mode for the Transactions view. A checkbox column marks transactions **settled** (posted at the bank); a settled row turns green (the "+" button's colour); a running balance shows what's left. Other views are unchanged.
+| Topic | Decision |
+|---|---|
+| What the running balance counts | **Budget left**: starts at the month's total planned expense limits; expenses lower it, refunds raise it; income rows show but don't change it. The last row's balance equals Overview's "left". No new stored balance. |
+| Who can switch checkbook mode on or off | **Owner only**, in Members & settings; members see whether it's on. Any member can tick transactions as settled. |
+| Balance column with a category filter | **Hidden**; checkboxes stay. The running balance shows only for "All categories". |
+| Reconciliation summary (settled vs not) | **No**; rows only. |
+| Contract and ADR-0011 (settle tick takes no `version` and bumps none; allowed while the mode is off; CSV unchanged) | **Approved** as written. |
+| A tick that fails to save | **Undo the tick and show an error toast**; the one exception to "errors are never toasts". |
+| Overspent balance on a settled (green) row | **Light-red tint badge** ("$238.50 over"), the same on white and green rows. |
+| Members & settings: a typed budget name is lost when Checkbook is flipped before saving; and (pre-existing) a rename `VERSION_CONFLICT` says "the latest is loaded" but never reloads | **Fix both in a separate follow-up PR**, after checkbook. |

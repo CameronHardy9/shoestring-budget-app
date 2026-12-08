@@ -77,10 +77,15 @@ export const BudgetUpdate = z
   .strictObject({
     name: text(1, 60).optional(),
     timezone: timezone.optional(),
+    checkbookEnabled: z.boolean().optional(),
     version,
   })
   .superRefine((v, ctx) => {
-    if (v.name === undefined && v.timezone === undefined)
+    if (
+      v.name === undefined &&
+      v.timezone === undefined &&
+      v.checkbookEnabled === undefined
+    )
       ctx.addIssue({
         code: "custom",
         message: "required",
@@ -146,6 +151,9 @@ export const TransactionReplace = z.strictObject({
   memo: optionalText(500),
   splits: z.array(SplitWrite).min(1).max(20),
   version,
+});
+export const TransactionSettledUpdate = z.strictObject({
+  settled: z.boolean(),
 });
 
 // ------------------------------------------------------------ parameters

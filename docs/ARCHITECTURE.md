@@ -89,7 +89,7 @@ flowchart LR
 - **Authorization.** Deny by default. Every route explicitly declares `x-session` / `x-budget-role` / `x-reauth` in the contract, and the server refuses to start if any route lacks them or if a `{budgetId}` path is not budget-scoped. Budget access goes through a `BudgetScope` that only the membership check can create, enforced by lint/Semgrep rules. Non-members get 404. See auth.md §12, ADR-0006 and ADR-0010.
 - **Errors.** One `ErrorBody` everywhere, with a required `requestId` and per-field `details` for `VALIDATION_FAILED`, in a fixed check order. See errors.md.
 - **Money and time.** Integer USD cents end to end, with no floats anywhere, including the frontend (parse typed input straight to cents). Transaction dates are calendar `DATE`s; months are `YYYY-MM`; "today" and "current month" follow the budget's IANA timezone. See ADR-0005.
-- **Writes over flaky mobile networks.** Creating a transaction or a budget requires an `Idempotency-Key`. Edits carry `version` and fail with 409 on conflict. Lists use MAC'd opaque cursors. There is no offline queue. See ADR-0002.
+- **Writes over flaky mobile networks.** Creating a transaction or a budget requires an `Idempotency-Key`. Edits carry `version` and fail with 409 on conflict (the checkbook "settled" tick is the one versionless write, ADR-0011). Lists use MAC'd opaque cursors. There is no offline queue. See ADR-0002.
 - **No financial data on the device.**
   - The service worker precaches only the app shell (HTML, JS, CSS, fonts, icons) and uses network-only for `/api/*`.
   - API responses are `Cache-Control: no-store`.
@@ -211,3 +211,4 @@ ADRs:
 - 0008 pnpm supply-chain settings
 - 0009 e2e against dev servers with test hooks
 - 0010 budget lifecycle: ownership transfer, self-service restore and owner tooling
+- 0011 checkbook mode: settled ticks and the running balance

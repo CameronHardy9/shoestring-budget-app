@@ -12,6 +12,7 @@ import type {
   MyInvitationRecord,
   PlanCopyResult,
   PlanEntryRecord,
+  RunningBalanceRecord,
   TransactionRecord,
 } from "@shoestring/db";
 
@@ -50,6 +51,7 @@ export function toBudget(b: BudgetRecord) {
     memberCount: b.memberCount,
     today: b.today,
     currentMonth: b.currentMonth,
+    checkbookEnabled: b.checkbookEnabled,
     createdAt: iso(b.createdAt),
     updatedAt: iso(b.updatedAt),
     version: b.version,
@@ -171,10 +173,23 @@ export function toTransaction(t: TransactionRecord) {
       categoryId: s.categoryId,
       amountCents: s.amountCents,
     })),
+    settled: t.settled,
     createdByUserId: t.createdByUserId,
     updatedByUserId: t.updatedByUserId,
     createdAt: iso(t.createdAt),
     updatedAt: iso(t.updatedAt),
     version: t.version,
   };
+}
+
+/** balanceCents is Sensitive (an amount): returned to members, never logged. */
+export function toRunningBalances(
+  balances: readonly RunningBalanceRecord[] | null,
+) {
+  return balances === null
+    ? null
+    : balances.map((b) => ({
+        transactionId: b.transactionId,
+        balanceCents: b.balanceCents,
+      }));
 }

@@ -38,6 +38,8 @@ Classes follow data-model.md "Data classification" (PII, Sensitive, Secret, Inte
 |---|---|---|---|---|
 | Transactions (amount, payee, memo, date, splits) | Sensitive | `transactions`, `transaction_splits`; API responses; CSV export; backups | Budget members | Financial privacy breach for a household; tampering silently breaks "totals are always right" |
 | Plans, budget and category names | Sensitive | `plan_entries`, `budgets`, `categories` | Budget members (budget name also goes to invitees) | Same as above, lower impact |
+| Running balances (ADR-0011) | Sensitive (derived) | Computed per list request; API responses only (never stored, logged or exported) | Budget members | Same as transactions and plans: it is derived from them |
+| `transactions.settled_at`, `budgets.checkbook_enabled` (ADR-0011) | Internal | DB; API as `settled` / `checkbookEnabled`; not in the CSV export | Budget members | Reveals when a member reconciled; no amounts |
 | Email address | PII | `users`, `signup_invites`, `budget_invitations`, `user_tokens.new_email`; email provider; backups | The user; the budget owner, for invitees | Phishing and enumeration; the email address is also the account-recovery channel |
 | Display name | PII | `users`; members list; CSV `created_by`; invitation emails | Co-members, invitees | Low |
 | Client IP | PII | `security_events.ip` (90 days); **host platform request logs** †; Sentry, unless IP storage is disabled † | Owner (incident response) | Location tracking |
@@ -382,6 +384,24 @@ New artifacts and flows:
 | T141 | Backup image | A known OS CVE (openssl, libpq, curl, musl) persists in the deployed backup or app image | T/I | No listener; outbound TLS (`verify-full`) to fixed peers only; signed apk repos; digest-pinned base plus Dependabot | **F-68** (Low; follow-up after the first tester): rollout rule done (sre); the CI image scan is open (ci-engineer) |
 | T142 | Public transparency log | Attestations disclose repo, workflow, run and digests permanently | I | All of it is already public (public repo, Actions and packages) | Info, accepted |
 
+### 5.14 Checkbook mode (review 2026-12-08, `feat/checkbook`, ADR-0011)
+New surface:
+- **One new endpoint:** `PUT /budgets/{b}/transactions/{t}/settled` (`x-budget-role: member`, session `active`, CSRF, no re-auth, no Idempotency-Key, no `version`).
+- **One new owner-only field:** `BudgetUpdate.checkbookEnabled`, through the existing `PATCH /budgets/{b}`.
+- **A new derived Sensitive value:** `TransactionPage.runningBalances[].balanceCents`, computed by one SQL statement over the month's transactions, splits and plan entries.
+- **The first exception to the versioning rule:** the `transactions` version trigger skips an UPDATE that changes only `settled_at`.
+No new role, integration or trust boundary. Data flows stay inside TB-API ↔ TB-DB.
+
+| ID | Area | Threat | STRIDE | Mitigation | Status |
+|---|---|---|---|---|---|
+| T143 | Version-trigger exception | A write path changes content columns together with `settled_at` and skips the version bump, so a co-member's stale edit silently overwrites it | T | The trigger's `WHEN` compares the whole row minus `settled_at` as jsonb, so any other column (including future ones, `updated_at`, `deleted_at` or a forged `version`) still bumps. `setTransactionSettled` writes only `settled_at`. Tested on raw SQL (db checkbook.test.ts "skips only updates that change settled_at and nothing else") | OK (verified 2026-12-08) |
+| T144 | Running balance | The window query mixes in another budget's plan entries or splits | I | Every CTE filters by the scope's `budget_id` (`month_tx`, `expense_categories`, `planned`, and `s.budget_id` on splits). The cursor is MAC-bound to budget and filters; `after` and `limit` are bound parameters | OK (verified 2026-12-08: db isolation suite row and "running balances use only A's plan and splits") |
+| T145 | Settle endpoint | A non-member settles or probes another budget's transaction, or settles a soft-deleted one | E/I | `requireMembership` → 404 for non-members; the DAL `UPDATE` is scoped by `budget_id` and `deleted_at IS NULL`, then `getTransaction` through the same scope → `NOT_FOUND` | OK (verified 2026-12-08: isolation suite, route tests) |
+| T146 | Settle endpoint | Cross-site request ticks or unticks rows | T | Generic pipeline: exact Origin (or `Sec-Fetch-Site: same-origin`) plus `X-CSRF-Token` on every unsafe method with a session; per-IP global limit (300/min) and per-user writes limit (120/min) | OK |
+| T147 | Settle endpoint | A co-member unticks rows (or ticks them while the mode is off) and leaves no trace: no `updated_by_user_id`, no version, no audit event | R | Accepted by design (ADR-0011, owner 2026-12-08). `settled_at` is Internal and has no effect on any total or balance; members can already edit and delete every transaction | Info, accepted |
+| T148 | Logging / Sentry | `balanceCents`, amounts or the payee in the error toast reach logs or Sentry | I | Backend logs no bodies (F-07 serializer, fixed `RangeError` text in the int8 parser). Frontend: DOM and console breadcrumbs are off; fetch breadcrumbs keep method, path (UUIDs only) and status; the toast is DOM-only; unexpected API errors go through the F-06 allowlist | OK |
+| T149 | CSP | The new React Aria Checkbox and Switch inject styles outside the two signed hashes | T | Checked on the shipped bundle (built after the last source edit): still exactly 3 `createElement('style')` sites (usePress, usePreventScroll, unused React precedence hoisting); react-aria-components unchanged at 1.22.1; no `style` props in the new UI | OK |
+
 ## 6. Cross-budget isolation review (every endpoint)
 Rule under test: a caller who is not a member of budget B can neither read nor modify anything in B, nor learn that B exists. Every row assumes the contract's check order (errors.md): session, then CSRF, then validation, then membership (404), then role (403), then re-auth, then sub-resource lookup within the scope.
 
@@ -399,6 +419,8 @@ Rule under test: a caller who is not a member of budget B can neither read nor m
 | `GET …/summary` | — | Scoped aggregation | OK (test with two households) |
 | `GET /budgets/{b}/transactions` | `categoryId`, `cursor` | Filter by a foreign category returns nothing; a cursor is meaningless outside its budget. Bind it anyway (MAC over budget and filters) so the error is deterministic | OK (tests/ 2026-11-16: a foreign `categoryId` returns an empty page; A's cursor on B gives 400 `query.cursor`) |
 | `POST/PUT /budgets/{b}/transactions[/{t}]` | `t`, `splits[].categoryId` | Foreign category in a split: the error is **unspecified** (404? 400? FK 500?) | OK in the DAL: 400 `VALIDATION_FAILED` before any write; foreign `t` is 404 (isolation suite, 2026-11-13) |
+| `PUT /budgets/{b}/transactions/{t}/settled` (ADR-0011) | `t` | Foreign, missing or soft-deleted `t` must be 404 and change nothing; no version, so no 409 oracle | OK (db isolation suite and route tests, 2026-12-08) |
+| `GET /budgets/{b}/transactions` with `runningBalances` (ADR-0011) | `cursor` | The month window must use only `b`'s transactions, splits and plan entries | OK (db isolation test with identical plans in A and B, 2026-12-08) |
 | `POST /me/export` | — | Must iterate memberships through `requireMembership` (not a raw join that could include deleted budgets or ex-memberships) | OK in the DAL: `requireMembership` for each budget (isolation suite, 2026-11-13) |
 | `/me/sessions/{id}`, `/me/mfa/passkeys/{id}` | `id` | Other users' IDs give 404 | OK |
 | Admin CLI, purge | — | Cross-budget by design; never exposed over HTTP | OK |
@@ -476,6 +498,7 @@ Accepted risks need the owner's sign-off and a date. "Proposed" risks are ones t
 | 2026-11-17 | v3.4 | Image publish review (`feat/image-publish`): §5.13 T138–T142 (the publish job, the artifact handoff, WIF and the first main-branch OIDC token, the backup image, Rekor); T134 updated. New F-66 and F-67 (Low, sre) and F-68 (Low, ci-engineer and sre; follow-up). Same day: F-66 and F-67 fixed and verified; the F-68 sre half done. |
 | 2026-11-23 | v3.5 | Measured audit-log facts (`fix/v34-execution-provenance`): R-12, T88 and the data inventory corrected. Admin args live in execution records (no time limit) and System Event audit entries (400 days, locked), not Admin Activity; owner ruled no cleanup; privacy notice wording "at least 400 days, no fixed end date" (C14.6). Reviewed the restore.md step 2 provenance check (System Event creator + succeededCount) for F-39. |
 | 2026-11-24 | v3.6 | `fix/deploy-check-ghcr-egress`: the F-10 gate exports the deployed digest from public GHCR instead of AR (§5.12 note). No new endpoint, role or trust boundary. New F-71 (Low, sre, pre-existing): the gate ignores the export's exit status. |
+| 2026-12-08 | v3.7 | Checkbook mode review (`feat/checkbook`, ADR-0011): §5.14 T143–T149; §6 rows for the settle endpoint and running balances; §2.1 rows for running balances (Sensitive, derived) and `settled_at` / `checkbook_enabled` (Internal). New endpoint and the first versioning exception; no new role, integration or trust boundary. No new findings. |
 
 ## 11. Cloudflare proxy fallback: sign-off criteria (security-reviewer is the gate)
 The owner ruling (2026-11-13) says neither variant in infra/hosting-evaluation.md §3a is switched on without a recorded security-reviewer review. That review checks the following and records the result here.

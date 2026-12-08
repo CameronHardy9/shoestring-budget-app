@@ -7,10 +7,18 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
+import { useRef } from "react";
 import { api, unwrap } from "../api/client.ts";
-import type { Schemas, TransactionCreate } from "../api/types.ts";
+import { ApiError } from "../api/errors.ts";
+import type {
+  Schemas,
+  Transaction,
+  TransactionCreate,
+  TransactionPage,
+} from "../api/types.ts";
 
 export const keys = {
   budgets: ["budgets"] as const,
@@ -183,6 +191,86 @@ export function useDeleteTransaction(budgetId: string) {
         }),
       ),
     onSuccess: () => invalidateBudgetActivity(client, budgetId),
+  });
+}
+
+// ---------------------------------------------------------- Checkbook mode
+
+/**
+ * Sets one transaction's `settled` in every cached list of the budget (all
+ * filters and page sizes), leaving everything else as it is.
+ */
+export function patchSettled(
+  client: QueryClient,
+  budgetId: string,
+  transactionId: string,
+  settled: boolean,
+): void {
+  client.setQueriesData<InfiniteData<TransactionPage>>(
+    { queryKey: keys.allTransactions(budgetId) },
+    (data) =>
+      data && {
+        ...data,
+        pages: data.pages.map((page) =>
+          page.items.some((t) => t.id === transactionId)
+            ? {
+                ...page,
+                items: page.items.map((t) =>
+                  t.id === transactionId ? { ...t, settled } : t,
+                ),
+              }
+            : page,
+        ),
+      },
+  );
+}
+
+export interface SetSettledVariables {
+  transaction: Transaction;
+  settled: boolean;
+}
+
+/**
+ * The settled tick (ADR-0011): absolute target state, no version. The tick
+ * shows at once in every cached list and is rolled back if the request
+ * fails. Nothing is refetched: running balances don't depend on it. When
+ * ticks on one row overlap, only the newest one's outcome touches the cache.
+ */
+export function useSetSettled(
+  budgetId: string,
+  onError: (error: unknown, variables: SetSettledVariables) => void,
+) {
+  const client = useQueryClient();
+  const latest = useRef(new Map<string, number>());
+  const sequence = useRef(0);
+  const isLatest = (id: string, seq: number) => latest.current.get(id) === seq;
+  return useMutation({
+    mutationFn: ({ transaction, settled }: SetSettledVariables) =>
+      unwrap(
+        api.PUT("/budgets/{budgetId}/transactions/{transactionId}/settled", {
+          params: { path: { budgetId, transactionId: transaction.id } },
+          body: { settled },
+        }),
+      ),
+    onMutate: ({ transaction, settled }) => {
+      const seq = ++sequence.current;
+      latest.current.set(transaction.id, seq);
+      patchSettled(client, budgetId, transaction.id, settled);
+      return { seq };
+    },
+    onSuccess: (saved, { transaction }, context) => {
+      if (isLatest(transaction.id, context.seq))
+        patchSettled(client, budgetId, transaction.id, saved.settled);
+    },
+    onError: (error, variables, context) => {
+      const { transaction, settled } = variables;
+      if (context && isLatest(transaction.id, context.seq))
+        patchSettled(client, budgetId, transaction.id, !settled);
+      // Deleted by someone else: the list is out of date.
+      if (error instanceof ApiError && error.code === "NOT_FOUND")
+        void invalidateBudgetActivity(client, budgetId);
+      onError(error, variables);
+    },
   });
 }
 

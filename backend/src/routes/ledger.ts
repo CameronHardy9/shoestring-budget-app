@@ -11,6 +11,7 @@ import {
   toMonthSummary,
   toPlanCopyResult,
   toPlanEntry,
+  toRunningBalances,
   toTransaction,
 } from "../http/mappers.ts";
 import { defineRoute } from "../http/routes.ts";
@@ -28,6 +29,7 @@ import {
   TransactionListQuery,
   TransactionParams,
   TransactionReplace,
+  TransactionSettledUpdate,
   VersionQuery,
 } from "../http/schemas.ts";
 import { mustScope } from "./common.ts";
@@ -41,6 +43,22 @@ async function assertTransactionDate(
   const budget = await deps.dal.budgets.getBudget(scope);
   const issue = transactionDateIssue(date, deps.clock.now(), budget.timezone);
   if (issue) throw validationFailed([fieldError("body", "date", issue)]);
+}
+
+/**
+ * ADR-0011: running balances exactly when checkbook mode is on, `month` is
+ * given and `categoryId` is not. The budget is read only when the filters
+ * allow balances at all.
+ */
+export async function wantsRunningBalances(
+  deps: AppDeps,
+  scope: BudgetScope,
+  filters: { month?: string | undefined; categoryId?: string | undefined },
+): Promise<boolean> {
+  if (filters.month === undefined || filters.categoryId !== undefined)
+    return false;
+  const budget = await deps.dal.budgets.getBudget(scope);
+  return budget.checkbookEnabled;
 }
 
 export const categoryRoutes = [
@@ -168,6 +186,7 @@ export const transactionRoutes = [
         ...filters,
         limit: query.limit ?? 50,
         after,
+        runningBalances: await wantsRunningBalances(deps, s, filters),
       });
       return {
         status: 200,
@@ -176,6 +195,7 @@ export const transactionRoutes = [
           nextCursor: page.next
             ? deps.cursors.encode(s.budgetId, filters, page.next)
             : null,
+          runningBalances: toRunningBalances(page.runningBalances),
         },
       };
     },
@@ -240,6 +260,23 @@ export const transactionRoutes = [
         ),
       };
     },
+  }),
+  defineRoute({
+    // ADR-0011: absolute state, no version (never bumps it), allowed while
+    // checkbook mode is off.
+    operationId: "setTransactionSettled",
+    params: TransactionParams,
+    body: TransactionSettledUpdate,
+    handler: async ({ deps, scope, params, body }) => ({
+      status: 200,
+      body: toTransaction(
+        await deps.dal.transactions.setTransactionSettled(
+          mustScope(scope),
+          params.transactionId,
+          body.settled,
+        ),
+      ),
+    }),
   }),
   defineRoute({
     operationId: "deleteTransaction",
