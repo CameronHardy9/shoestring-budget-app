@@ -28,7 +28,7 @@ async function runSeed() {
 
 async function fingerprint(): Promise<string> {
   const r = await t.admin.query<{ s: string }>(
-    `select string_agg(id::text || date::text || amount_cents::text || created_at::text || coalesce(deleted_at::text, ''), ',' order by id) as s from transactions`,
+    `select string_agg(id::text || date::text || amount_cents::text || created_at::text || coalesce(deleted_at::text, '') || coalesce(settled_at::text, ''), ',' order by id) as s from transactions`,
   );
   return r.rows[0]?.s ?? "";
 }
@@ -86,6 +86,21 @@ describe("demo seed", () => {
       month: "2027-01",
     });
     expect(jan.items.some((x) => x.date === "2027-01-01")).toBe(true);
+    // Checkbook mode: on for the household, some settled and some not.
+    expect(budget?.checkbookEnabled).toBe(true);
+    const decAll = await t.dal.transactions.listTransactions(scope, {
+      month: "2026-12",
+      limit: 100,
+      runningBalances: true,
+    });
+    expect(decAll.items.some((x) => x.settled)).toBe(true);
+    expect(decAll.items.some((x) => !x.settled)).toBe(true);
+    expect(
+      decAll.items.every((x) => x.settled === x.date <= "2026-12-10"),
+    ).toBe(true);
+    expect(decAll.runningBalances?.[0]?.balanceCents).toBe(
+      dec.totals.expense.remainingCents,
+    );
     const splitAcrossIncome = (
       await t.dal.transactions.listTransactions(scope, {
         month: "2026-12",

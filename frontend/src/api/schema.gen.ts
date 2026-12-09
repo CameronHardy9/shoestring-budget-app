@@ -765,7 +765,12 @@ export interface paths {
         delete: operations["deleteBudget"];
         options?: never;
         head?: never;
-        /** Rename or change timezone (owner only). */
+        /**
+         * Rename, change timezone or switch checkbook mode (owner only).
+         * @description A member gets 403 FORBIDDEN for every field, `checkbookEnabled`
+         *     included. Switching checkbook mode off keeps every transaction's
+         *     `settled` value (ADR-0011).
+         */
         patch: operations["updateBudget"];
         trace?: never;
     };
@@ -1043,6 +1048,12 @@ export interface paths {
          *     used with another budget or other filters, or tampered with, is 400
          *     VALIDATION_FAILED (`query.cursor`, `invalid_value`). A `categoryId` filter
          *     that is not a category of this budget returns an empty page.
+         *
+         *     Checkbook mode (ADR-0011): `runningBalances` is an array exactly when the
+         *     budget has `checkbookEnabled`, `month` is given and `categoryId` is not;
+         *     otherwise it is null. Each balance is computed over the whole month,
+         *     independent of `limit` and `cursor`, so every page (including the first
+         *     item of a later page) is correct on its own.
          */
         get: operations["listTransactions"];
         put?: never;
@@ -1086,6 +1097,34 @@ export interface paths {
         post?: never;
         /** Soft-delete (purged after 30 days). Hidden from lists and summaries at once. */
         delete: operations["deleteTransaction"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/budgets/{budgetId}/transactions/{transactionId}/settled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                budgetId: components["parameters"]["BudgetId"];
+                transactionId: components["parameters"]["TransactionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Mark a transaction settled (posted at the bank) or not (checkbook mode).
+         * @description Sets the absolute state, so repeating a request is harmless. Settling an
+         *     already settled transaction keeps its original settled time. Does not
+         *     take or change `version`, `updatedAt` or `updatedByUserId`, so it never
+         *     causes VERSION_CONFLICT for an edit in progress; the edit keeps the
+         *     settled state. Allowed whether or not checkbook mode is on (ADR-0011).
+         *     A soft-deleted transaction is 404 NOT_FOUND.
+         */
+        put: operations["setTransactionSettled"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1426,6 +1465,7 @@ export interface components {
         BudgetUpdate: {
             name?: string;
             timezone?: components["schemas"]["Timezone"];
+            checkbookEnabled?: boolean;
             version: components["schemas"]["Version"];
         };
         Budget: {
@@ -1440,6 +1480,8 @@ export interface components {
             today: components["schemas"]["Date"];
             /** @description Current month in the budget timezone, at response time. */
             currentMonth: components["schemas"]["Month"];
+            /** @description Checkbook mode (ADR-0011). False for a new budget; only the owner changes it. */
+            checkbookEnabled: boolean;
             createdAt: components["schemas"]["Timestamp"];
             updatedAt: components["schemas"]["Timestamp"];
             version: components["schemas"]["Version"];
@@ -1619,6 +1661,12 @@ export interface components {
             /** @description Ordered by amount descending, then categoryId. */
             splits: components["schemas"]["TransactionSplit"][];
             /**
+             * @description Posted at the bank (checkbook mode, ADR-0011). False on create; changed
+             *     only by setTransactionSettled; kept by edits and when checkbook mode
+             *     is switched off.
+             */
+            settled: boolean;
+            /**
              * Format: uuid
              * @description Null after the creator's account is purged.
              */
@@ -1633,6 +1681,26 @@ export interface components {
             items: components["schemas"]["Transaction"][];
             /** @description Null on the last page. */
             nextCursor: components["schemas"]["Cursor"] | null;
+            /**
+             * @description Checkbook mode only (conditions in listTransactions). When an array,
+             *     it has one entry per item, in the same order
+             *     (`runningBalances[i].transactionId == items[i].id`).
+             */
+            runningBalances: components["schemas"]["RunningBalance"][] | null;
+        };
+        RunningBalance: {
+            transactionId: components["schemas"]["Uuid"];
+            /**
+             * @description Budget left after this transaction (ADR-0011): the month's planned
+             *     expense total minus the expense-category net of every transaction in
+             *     the month up to and including this one, in `date ASC, id ASC` order.
+             *     The newest transaction's value equals the month summary's
+             *     `totals.expense.remainingCents`. Negative = overspent.
+             */
+            balanceCents: components["schemas"]["SignedCents"];
+        };
+        TransactionSettledUpdate: {
+            settled: boolean;
         };
         OwnershipTransfer: {
             userId: components["schemas"]["Uuid"];
@@ -3520,6 +3588,38 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            default: components["responses"]["Error"];
+        };
+    };
+    setTransactionSettled: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                budgetId: components["parameters"]["BudgetId"];
+                transactionId: components["parameters"]["TransactionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransactionSettledUpdate"];
+            };
+        };
+        responses: {
+            /** @description The transaction's current state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transaction"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             default: components["responses"]["Error"];
         };
     };

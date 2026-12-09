@@ -7,10 +7,19 @@
 //   - usePress: any pressable control;
 //   - usePreventScroll: an open modal on iOS WebKit (React Aria injects it
 //     only on iOS, so the WebKit project reports an iPhone platform).
-import { createBudget, createUser } from "../../support/factories.ts";
+import {
+  createBudget,
+  createTransaction,
+  createUser,
+} from "../../support/factories.ts";
 import type { Page } from "@playwright/test";
 import type { CspViolation } from "../fixtures.ts";
-import { expect, expectNoCspViolations, test } from "../fixtures.ts";
+import {
+  expect,
+  expectNoCspViolations,
+  signInAs,
+  test,
+} from "../fixtures.ts";
 
 /** Adds an inline <style> the policy must block; resolves with the violated directive. */
 async function injectBlockedStyle(page: Page): Promise<string> {
@@ -126,4 +135,38 @@ test("sign in, quick-add with a chip and a modal sheet, confirm dialog: zero CSP
   await page.getByTestId("delete-transaction").click();
   await page.getByTestId("confirm-delete").click();
   await expect(page.getByTestId("transaction-row")).toHaveCount(0);
+});
+
+test("checkbook mode: the switch, a settled tick and the balances on the production build: zero CSP violations (ADR-0011)", async ({
+  page,
+}) => {
+  const user = await createUser({ prefix: "csp-checkbook" });
+  const b = await createBudget(user, { name: "CSP checkbook" });
+  await createTransaction(b.scope, {
+    date: "2026-11-10",
+    categoryId: b.categories.Groceries!,
+    amountCents: 75_000,
+    payee: "Warehouse club",
+  });
+  await signInAs(page, user.email);
+  await page.goto(`/budgets/${b.id}/members`);
+  await page.getByTestId("checkbook-switch").click();
+  await expect(
+    page.getByRole("switch", { name: "Checkbook mode" }),
+  ).toBeChecked();
+  await expect(
+    page.getByTestId("toasts").getByText("Checkbook mode is on"),
+  ).toBeVisible();
+
+  await page.goto(`/budgets/${b.id}/transactions`);
+  const row = page.getByTestId("checkbook-row").first();
+  await expect(row.getByTestId("running-balance")).toHaveText("$50.00 over");
+  const settled = page.waitForResponse((r) => r.url().endsWith("/settled"));
+  await row.getByTestId("settled-checkbox").click();
+  expect((await settled).status()).toBe(200);
+  await expect(row).toHaveAttribute("data-settled", "true");
+  await expect(
+    row.getByRole("checkbox", { name: /^Settled: / }),
+  ).toBeChecked();
+  // The fixture fails the test on any violation from here to teardown.
 });

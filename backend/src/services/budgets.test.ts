@@ -35,6 +35,7 @@ function budget(
     memberCount: 2,
     today: "2026-11-13",
     currentMonth: "2026-11",
+    checkbookEnabled: false,
     createdAt: T0,
     updatedAt: T0,
     version: 3,
@@ -96,6 +97,11 @@ describe("authorization on /budgets/{budgetId}", () => {
       ["GET", `/api/budgets/${B}/categories`],
       ["GET", `/api/budgets/${B}/months/2026-11/summary`],
       ["GET", `/api/budgets/${B}/transactions`],
+      [
+        "PUT",
+        `/api/budgets/${B}/transactions/${INV}/settled`,
+        { settled: true },
+      ],
     ];
     for (const [m, u, body] of routes) {
       const r = await h.req(m, u, { auth: s, body });
@@ -128,6 +134,8 @@ describe("authorization on /budgets/{budgetId}", () => {
     const s = h.sessions.add({ userId: MEMBER });
     for (const [m, u, body] of [
       ["PATCH", `/api/budgets/${B}`, { name: "x", version: 1 }],
+      ["PATCH", `/api/budgets/${B}`, { checkbookEnabled: true, version: 1 }],
+      ["PATCH", `/api/budgets/${B}`, { checkbookEnabled: false, version: 1 }],
       ["DELETE", `/api/budgets/${B}?version=1`, undefined],
       ["POST", `/api/budgets/${B}/transfer-ownership`, { userId: OWNER }],
       ["GET", `/api/budgets/${B}/invitations`, undefined],
@@ -259,6 +267,42 @@ describe("budgets", () => {
       code: "IDEMPOTENCY_KEY_REUSED",
       details: [{ in: "header", field: "Idempotency-Key" }],
     });
+  });
+
+  it("owner switches checkbook mode through PATCH; the Budget carries checkbookEnabled (ADR-0011)", async () => {
+    const seen: unknown[] = [];
+    h = await harness({
+      budgets: {
+        updateBudget: (_s: unknown, input: { checkbookEnabled?: boolean }) => {
+          seen.push(input);
+          return Promise.resolve(
+            budget("owner", {
+              checkbookEnabled: input.checkbookEnabled === true,
+              version: 4,
+            }),
+          );
+        },
+      },
+    });
+    const s = h.sessions.add({ userId: OWNER });
+    const on = await h.req("PATCH", `/api/budgets/${B}`, {
+      auth: s,
+      body: { checkbookEnabled: true, version: 3 },
+    });
+    expect(on.statusCode).toBe(200);
+    expect(json(on)).toMatchObject({ checkbookEnabled: true, version: 4 });
+    expect(seen).toEqual([{ checkbookEnabled: true, version: 3 }]);
+    const read = await h.req("GET", `/api/budgets/${B}`, { auth: s });
+    expect(json(read).checkbookEnabled).toBe(false);
+    const bad = await h.req("PATCH", `/api/budgets/${B}`, {
+      auth: s,
+      body: { checkbookEnabled: "yes", version: 3 },
+    });
+    expect([bad.statusCode, json(bad).details]).toEqual([
+      400,
+      [expect.objectContaining({ in: "body", field: "checkbookEnabled" })],
+    ]);
+    expect(seen).toHaveLength(1);
   });
 
   it("rejects unknown timezones and an update with nothing to change", async () => {

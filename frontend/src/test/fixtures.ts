@@ -6,6 +6,7 @@ import type {
   MonthSummary,
   Schemas,
   Transaction,
+  TransactionPage,
 } from "../api/types.ts";
 
 export const BUDGET_ID = "0194f5c2-0000-7000-8000-00000000b001";
@@ -50,6 +51,7 @@ export const budget: Budget = {
   memberCount: 1,
   today: "2026-11-14",
   currentMonth: "2026-11",
+  checkbookEnabled: false,
   createdAt: TS,
   updatedAt: TS,
   version: 1,
@@ -93,6 +95,7 @@ export const transaction = (
   payee: null,
   memo: null,
   splits: [{ categoryId: uuid(1), amountCents: 1250 }],
+  settled: false,
   createdByUserId: me.id,
   updatedByUserId: me.id,
   createdAt: TS,
@@ -100,6 +103,15 @@ export const transaction = (
   version: 1,
   ...patch,
 });
+
+/** A list page as the API returns it (runningBalances null unless given). */
+export const transactionPage = (
+  items: Transaction[],
+  {
+    nextCursor = null,
+    runningBalances = null,
+  }: Partial<Pick<TransactionPage, "nextCursor" | "runningBalances">> = {},
+): TransactionPage => ({ items, nextCursor, runningBalances });
 
 export const summary: MonthSummary = {
   budgetId: BUDGET_ID,

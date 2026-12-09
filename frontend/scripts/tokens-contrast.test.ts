@@ -82,6 +82,9 @@ const UI_PAIRS: [string, string][] = [
   // phone's + overhangs.
   ["fab", "surface"],
   ["fab", "canvas"],
+  // Checkbook mode: a settled row is fab green; its focus ring and its
+  // checked box are on-fab.
+  ["on-fab", "fab"],
 ];
 
 describe("design token contrast (WCAG 2.2 AA)", () => {

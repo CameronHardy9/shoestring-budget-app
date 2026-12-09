@@ -2,10 +2,22 @@
 // day, newest first, filtered by month and category, cursor-paged with an
 // explicit "Load more" (keyboard and screen-reader friendly). Tapping a row
 // opens it for editing or deleting.
-import { useMemo } from "react";
+//
+// Checkbook mode (ADR-0011, budget.checkbookEnabled): each row also has a
+// "settled" checkbox, ticked rows are green, and each row shows the running
+// balance the server sends (only for a month with "All categories").
+import { useCallback, useMemo } from "react";
+import { isClientError } from "../../api/errors.ts";
+import { describeError, UNEXPECTED_COPY } from "../../api/messages.ts";
 import type { Transaction } from "../../api/types.ts";
-import { useCategories, useTransactions } from "../../app/data.ts";
+import {
+  useCategories,
+  useSetSettled,
+  useTransactions,
+  type SetSettledVariables,
+} from "../../app/data.ts";
 import { navigate, useLocation, withSearch } from "../../app/router.tsx";
+import { useToast } from "../../app/toast.tsx";
 import { Button } from "../../components/Button.tsx";
 import { Money } from "../../components/Money.tsx";
 import { MonthNav } from "../../components/MonthNav.tsx";
@@ -17,7 +29,8 @@ import {
 import { dayLabel, monthLabel, shortDate } from "../../lib/dates.ts";
 import { sumCents } from "../../lib/splits.ts";
 import { monthFrom, useCurrentBudget } from "./BudgetLayout.tsx";
-import { TransactionRow } from "./TransactionRow.tsx";
+import { CheckbookRow } from "./CheckbookRow.tsx";
+import { rowTitle, TransactionRow } from "./TransactionRow.tsx";
 import { useSwitchExit } from "./useSwitchExit.ts";
 
 export function groupByDay(
@@ -45,6 +58,39 @@ export default function TransactionsScreen() {
     [list.data],
   );
   const allCategories = categories.data?.items ?? [];
+  const checkbook = budget.checkbookEnabled;
+  // transactionId → balance after it, from every loaded page (each page's
+  // list is aligned with its items; the server computes them, ADR-0004).
+  const balances = useMemo(
+    () =>
+      new Map(
+        (list.data?.pages ?? [])
+          .flatMap((p) => p.runningBalances ?? [])
+          .map((b) => [b.transactionId, b.balanceCents]),
+      ),
+    [list.data],
+  );
+  const toast = useToast();
+  const onSettleError = useCallback(
+    (error: unknown, { transaction, settled }: SetSettledVariables) => {
+      const reason = isClientError(error)
+        ? describeError(error).message
+        : UNEXPECTED_COPY.message;
+      const name = rowTitle(transaction, categories.data?.items ?? []);
+      toast(
+        `Couldn't mark ${name} as ${settled ? "settled" : "not settled"}. ${reason}`,
+        { tone: "error" },
+      );
+    },
+    [toast, categories.data],
+  );
+  const { mutate: settle } = useSetSettled(budget.id, onSettleError);
+  const onSettledChange = useCallback(
+    (transaction: Transaction, settled: boolean) => {
+      settle({ transaction, settled });
+    },
+    [settle],
+  );
   const filterName = categoryId
     ? allCategories.find((c) => c.id === categoryId)?.name
     : null;
@@ -138,12 +184,23 @@ export default function TransactionsScreen() {
                 <ul className="divide-y divide-line overflow-hidden rounded-lg bg-surface shadow-1">
                   {dayItems.map((t) => (
                     <li key={t.id}>
-                      <TransactionRow
-                        transaction={t}
-                        categories={allCategories}
-                        today={budget.today}
-                        onOpen={openEdit}
-                      />
+                      {checkbook ? (
+                        <CheckbookRow
+                          transaction={t}
+                          categories={allCategories}
+                          today={budget.today}
+                          onOpen={openEdit}
+                          balanceCents={balances.get(t.id) ?? null}
+                          onSettledChange={onSettledChange}
+                        />
+                      ) : (
+                        <TransactionRow
+                          transaction={t}
+                          categories={allCategories}
+                          today={budget.today}
+                          onOpen={openEdit}
+                        />
+                      )}
                     </li>
                   ))}
                 </ul>

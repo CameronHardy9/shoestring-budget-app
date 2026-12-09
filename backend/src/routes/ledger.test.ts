@@ -36,6 +36,7 @@ const tx = (
   payee: null,
   memo: null,
   splits: [{ categoryId: C1, amountCents: 1234 }],
+  settled: false,
   createdByUserId: U,
   updatedByUserId: U,
   createdAt: T0,
@@ -44,7 +45,11 @@ const tx = (
   ...extra,
 });
 
-function harness(dal: DalOverrides = {}, timezone = "America/Los_Angeles") {
+function harness(
+  dal: DalOverrides = {},
+  timezone = "America/Los_Angeles",
+  checkbookEnabled = false,
+) {
   return makeHarness({
     dal: {
       requireMembership: ((userId: string, budgetId: string) =>
@@ -63,6 +68,7 @@ function harness(dal: DalOverrides = {}, timezone = "America/Los_Angeles") {
             memberCount: 1,
             today: "2026-11-13",
             currentMonth: "2026-11",
+            checkbookEnabled,
             createdAt: T0,
             updatedAt: T0,
             version: 1,
@@ -279,8 +285,13 @@ describe("transactions", () => {
               ? {
                   items: [tx("01a1d7ab-0000-7000-8000-0000000000d0")],
                   next: null,
+                  runningBalances: null,
                 }
-              : { items: [tx()], next: { date: "2026-11-13", id: T1 } },
+              : {
+                  items: [tx()],
+                  next: { date: "2026-11-13", id: T1 },
+                  runningBalances: null,
+                },
           );
         },
       },
@@ -395,6 +406,239 @@ describe("transactions", () => {
         )
       ).statusCode,
     ).toBe(404);
+  });
+});
+
+describe("checkbook mode (ADR-0011)", () => {
+  const T2 = "01a1d7ab-0000-7000-8000-0000000000d2";
+  // Distinctive amounts so a leak into the logs is detectable.
+  const BAL1 = -987_651;
+  const BAL2 = 123_457;
+
+  /** Records the DAL options and counts budget reads. */
+  function listHarness(checkbookEnabled: boolean) {
+    const calls: ListTransactionsOptions[] = [];
+    const reads = { budget: 0 };
+    const made = harness(
+      {
+        transactions: {
+          listTransactions: (_s: unknown, o: ListTransactionsOptions) => {
+            calls.push(o);
+            return Promise.resolve({
+              items: [tx(T2), tx()],
+              next: null,
+              runningBalances:
+                o.runningBalances === true
+                  ? [
+                      { transactionId: T2, balanceCents: BAL1 },
+                      { transactionId: T1, balanceCents: BAL2 },
+                    ]
+                  : null,
+            });
+          },
+        },
+        budgets: {
+          getBudget: () => {
+            reads.budget += 1;
+            return Promise.resolve({
+              id: B,
+              name: "Home",
+              timezone: "UTC",
+              currency: "USD",
+              myRole: "member",
+              memberCount: 1,
+              today: "2026-11-13",
+              currentMonth: "2026-11",
+              checkbookEnabled,
+              createdAt: T0,
+              updatedAt: T0,
+              version: 1,
+            });
+          },
+        },
+      },
+      "UTC",
+      checkbookEnabled,
+    );
+    return { made, calls, reads };
+  }
+
+  it("returns runningBalances, aligned with items, when the mode is on and only month is given", async () => {
+    const { made, calls, reads } = listHarness(true);
+    h = await made;
+    const s = h.sessions.add({ userId: U });
+    const r = await h.req(
+      "GET",
+      `/api/budgets/${B}/transactions?month=2026-11`,
+      { auth: s },
+    );
+    expect(r.statusCode).toBe(200);
+    const body = json(r);
+    expect((body.items as { id: string }[]).map((i) => i.id)).toEqual([T2, T1]);
+    expect(body.runningBalances).toEqual([
+      { transactionId: T2, balanceCents: BAL1 },
+      { transactionId: T1, balanceCents: BAL2 },
+    ]);
+    expect(calls).toEqual([
+      expect.objectContaining({ month: "2026-11", runningBalances: true }),
+    ]);
+    expect(reads.budget).toBe(1);
+    // balanceCents is Sensitive: never logged.
+    const logged = JSON.stringify(h.logs);
+    expect(logged).not.toContain(String(BAL1));
+    expect(logged).not.toContain(String(BAL2));
+  });
+
+  it("is null and not computed when the mode is off, month is missing, or categoryId is given", async () => {
+    const off = listHarness(false);
+    h = await off.made;
+    let s = h.sessions.add({ userId: U });
+    const r = await h.req(
+      "GET",
+      `/api/budgets/${B}/transactions?month=2026-11`,
+      { auth: s },
+    );
+    expect([r.statusCode, json(r).runningBalances]).toEqual([200, null]);
+    expect(off.calls).toEqual([
+      expect.objectContaining({ month: "2026-11", runningBalances: false }),
+    ]);
+    await h.close();
+
+    const on = listHarness(true);
+    h = await on.made;
+    s = h.sessions.add({ userId: U });
+    for (const q of ["", "?limit=5", `?categoryId=${C1}`, `?month=2026-11&categoryId=${C1}`]) {
+      const res = await h.req("GET", `/api/budgets/${B}/transactions${q}`, {
+        auth: s,
+      });
+      expect([q, res.statusCode, json(res).runningBalances]).toEqual([q, 200, null]);
+    }
+    expect(on.calls).toHaveLength(4);
+    for (const c of on.calls) expect(c.runningBalances).toBe(false);
+    // The budget is not even read when the filters rule balances out.
+    expect(on.reads.budget).toBe(0);
+  });
+
+  it("settle: absolute state, no version or Idempotency-Key, returns the Transaction", async () => {
+    const seen: unknown[] = [];
+    h = await harness({
+      transactions: {
+        setTransactionSettled: (
+          sc: { budgetId: string; userId: string },
+          id: string,
+          settled: boolean,
+        ) => {
+          seen.push([sc.budgetId, sc.userId, id, settled]);
+          return Promise.resolve(tx(id, { settled }));
+        },
+      },
+    });
+    const s = h.sessions.add({ userId: U });
+    const url = `/api/budgets/${B}/transactions/${T1}/settled`;
+    for (const settled of [true, true, false]) {
+      const r = await h.req("PUT", url, { auth: s, body: { settled } });
+      expect(r.statusCode).toBe(200);
+      expect(json(r)).toMatchObject({ id: T1, settled, version: 1 });
+    }
+    expect(seen).toEqual([
+      [B, U, T1, true],
+      [B, U, T1, true],
+      [B, U, T1, false],
+    ]);
+
+    const details = (body: unknown) =>
+      h.req("PUT", url, { auth: s, body }).then((r) => [r.statusCode, json(r).details]);
+    expect(await details({ settled: true, version: 1 })).toEqual([
+      400,
+      [expect.objectContaining({ in: "body", field: "version" })],
+    ]);
+    expect(await details({})).toEqual([
+      400,
+      [expect.objectContaining({ in: "body", field: "settled", issue: "required" })],
+    ]);
+    expect(await details({ settled: "true" })).toEqual([
+      400,
+      [expect.objectContaining({ in: "body", field: "settled" })],
+    ]);
+    const badId = await h.req(
+      "PUT",
+      `/api/budgets/${B}/transactions/nope/settled`,
+      { auth: s, body: { settled: true } },
+    );
+    expect(json(badId).details).toEqual([
+      expect.objectContaining({ in: "path", field: "transactionId" }),
+    ]);
+    const noCsrf = await h.req("PUT", url, {
+      auth: s,
+      body: { settled: true },
+      headers: { "x-csrf-token": "" },
+    });
+    expect([noCsrf.statusCode, json(noCsrf).code]).toEqual([403, "CSRF_FAILED"]);
+    const anon = await h.req("PUT", url, { body: { settled: true } });
+    expect(anon.statusCode).toBe(401);
+    expect(seen).toHaveLength(3);
+  });
+
+  it("settle NOT_FOUND (missing, deleted, other budget) is 404", async () => {
+    h = await harness({
+      transactions: {
+        setTransactionSettled: () => Promise.reject(new DalError("NOT_FOUND")),
+      },
+    });
+    const r = await h.req(
+      "PUT",
+      `/api/budgets/${B}/transactions/${T1}/settled`,
+      { auth: h.sessions.add({ userId: U }), body: { settled: true } },
+    );
+    expect([r.statusCode, json(r).code]).toEqual([404, "NOT_FOUND"]);
+  });
+
+  it("settle leaves version unchanged, so a later replace with the old version still succeeds", async () => {
+    // A stateful fake with the DAL's version rule: replace needs the current
+    // version and bumps it; settle touches neither version nor content.
+    let row = tx(T1, { version: 7 });
+    h = await harness({
+      transactions: {
+        getTransaction: () => Promise.resolve(row),
+        setTransactionSettled: (_s: unknown, _id: string, settled: boolean) => {
+          row = { ...row, settled };
+          return Promise.resolve(row);
+        },
+        replaceTransaction: (
+          _s: unknown,
+          _id: string,
+          input: { version: number; amountCents: number },
+        ) => {
+          if (input.version !== row.version)
+            return Promise.reject(new DalError("VERSION_CONFLICT"));
+          row = { ...row, amountCents: input.amountCents, version: row.version + 1 };
+          return Promise.resolve(row);
+        },
+      },
+    });
+    const s = h.sessions.add({ userId: U });
+    const base = `/api/budgets/${B}/transactions/${T1}`;
+    const before = json(await h.req("GET", base, { auth: s }));
+    const settled = json(
+      await h.req("PUT", `${base}/settled`, { auth: s, body: { settled: true } }),
+    );
+    expect(settled).toMatchObject({ settled: true, version: before.version });
+    expect(settled.updatedAt).toBe(before.updatedAt);
+    expect(settled.updatedByUserId).toBe(before.updatedByUserId);
+    const replaced = await h.req("PUT", base, {
+      auth: s,
+      body: {
+        date: "2026-11-13",
+        direction: "outflow",
+        amountCents: 2000,
+        payee: null,
+        memo: null,
+        splits: [{ categoryId: C1, amountCents: 2000 }],
+        version: before.version,
+      },
+    });
+    expect(replaced.statusCode).toBe(200);
+    expect(json(replaced)).toMatchObject({ settled: true, version: 8, amountCents: 2000 });
   });
 });
 

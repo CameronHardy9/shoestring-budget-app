@@ -480,6 +480,15 @@ export const RECIPES: Record<string, Recipe> = {
       },
     }),
   },
+  setTransactionSettled: {
+    // ADR-0011: allowed whether or not checkbook mode is on (the world's
+    // budget has it off), no version.
+    status: 200,
+    prepare: async (w) => ({
+      params: { ...b(w), transactionId: w.tx.id },
+      body: { settled: true },
+    }),
+  },
   deleteTransaction: {
     status: 204,
     prepare: async (w) => ({

@@ -1735,6 +1735,32 @@ Scope: deploy.md step 5 (F-10 gate source), billing-protection.md §5c and the �
 - **"Watch only" Cloud Run intercontinental egress ($0.00036):** consistent with the known outbound peers (Sentry, email API). Not a security concern on its own; if it grows, confirm which host before assuming it's benign.
 - **`make audit`** (2026-11-24) passed: gitleaks clean (history and tree), Semgrep 2 known non-high, osv 2 known non-high, zizmor no high. The unused `GHSA-fc5q-39xc-vjpf` ignore is still the ci-engineer housekeeping item from the previous review.
 
+## Review 2026-12-08: feat/checkbook (uncommitted tree on 8ff5dd7; ADR-0011 checkbook mode)
+Scope: `git diff origin/main` outside tests/, plus the new migration `20261208000100_checkbook_mode.sql`, db/src/repos/checkbook.test.ts, ADR-0011, CheckbookRow.tsx and checkbook.test.tsx. **No Critical, High, Medium or Low findings in the diff. Approve.** Threat model: §5.14 T143–T149, two §6 rows, two §2.1 rows (v3.7).
+
+**Outside this diff, CI-blocking:** `make audit` fails on osv-scanner. The cause is advisories published after the last green run against an unchanged `pnpm-lock.yaml`, so `main` fails the same way. Triage (ruled not exploitable, but bump them; never ignore them to get green):
+- **cross-spawn 7.0.6** (GHSA-ghv9-86vm-4v8m, -m6qr-m48x-3xhh, -w3gc-668g-rf8f): Windows-only command and argument injection. It is not in the backend or frontend prod trees (`pnpm why --prod` is empty), and CI runs on Linux.
+- **glob 14.0.4** (GHSA-c6wh-w8c3-cv3g, -qxr8-q827-836c) and **minimatch 11.0.5** (GHSA-c859-jr93-m5j4, -cf2h-pxjq-68xw, -hqmv-qgp3-jx75): these *are* in the backend prod tree via @fastify/static. Every advisory needs attacker-controlled patterns, `ignore` options or root paths. @fastify/static passes only fixed values, as in the 2026-11-14 ruling, so none is reachable from a request.
+- **minimatch 10.2.6** (GHSA-c859-jr93-m5j4, -g3hv-75wg-m249): dev tooling only.
+- The stale `GHSA-fc5q-39xc-vjpf` ignore is still reported as unused.
+
+Owner of the fix: ci-engineer, or the tech lead via Dependabot. Bump within the ranges or override, then re-run `make audit`.
+
+### Checked, no issue
+- **Version-trigger exception (T143).** `WHEN (OLD.settled_at IS NOT DISTINCT FROM NEW.settled_at OR (to_jsonb(OLD) - 'settled_at') IS DISTINCT FROM (to_jsonb(NEW) - 'settled_at'))` skips the bump only when `settled_at` changes and every other column is jsonb-equal. Any content change bumps, including `updated_at`, `deleted_at`, a forged `version` and any column added later. The jsonb forms of bigint, date, timestamptz, text and uuid are injective within a statement. `transactions_bump_version` is the only trigger on the table. Raw-SQL test cases cover settled plus memo, settled plus `updated_at`, and settled plus a forged version.
+- **Tenancy.** `transactionRunningBalanceQuery` filters every CTE by the scope's budget: `month_tx`, `expense_categories`, `planned`, and splits by `s.budget_id`. Every value is a bound parameter. `setTransactionSettled` runs `assertBudgetScope`, checks `isUuid`, updates only `budget_id` + `id` + `deleted_at IS NULL`, then reads back through `getTransaction` with the same scope. The db isolation suite covers both functions with budget B's IDs, and the A/B test uses identical plans, so any leak would change A's balance.
+- **Roles.** The contract has `x-budget-role: member` (the generated op agrees), so a non-member gets 404 from `requireMembership` and a pending-deletion account is refused (`pendingDeletionAllowed: false`). `checkbookEnabled` exists only on `BudgetUpdate`, which is owner-only (403 for a member, versioned). It is a `strictObject`, so an unknown field is a 400. The auth.md matrix row matches.
+- **CSRF and rate limits.** Generic pipeline: `PUT` is in `UNSAFE`, so it gets the Origin check plus `X-CSRF-Token` (`safeEqual`), the 300/min per-IP global limit and the 120/min per-user writes limit. It needs no endpoint-specific limit: the action is cheap, absolute and inside the caller's own budget.
+- **Logging and Sentry (T148).**
+  - `balanceCents` is never logged: no body logging, and the int8 parser's `RangeError` has fixed text.
+  - The settle error toast names the payee, but it is DOM-only. DOM and console breadcrumbs are off, fetch breadcrumbs keep method, path (UUIDs) and status, and `describeError` returns fixed copy.
+  - No new `report`/`captureException`/`Sentry.logger` calls.
+- **CSP (T149).** Checked on the shipped `frontend/dist` (built 15:59:30, after the last source edit at 15:59:21). There are still exactly 3 `createElement('style')` sites: usePress, usePreventScroll, and React's unused precedence hoisting. react-aria-components is unchanged at 1.22.1, and the new UI has no `style` props.
+- **Migration down path.** It drops and recreates the original unconditional trigger, then drops both columns, inside dbmate's transaction, so there is no window without a trigger. It loses only settled marks and the switch, which are Internal. Operational note for sre: roll the app back before running down, because the new app selects `settled_at`.
+- **Data exposure.** `runningBalances` is derived from data that every member can already read, and it is null (not computed) unless checkbook mode is on, `month` is given and `categoryId` is not. `settled_at` is not exported.
+- **Repudiation (T147).** No actor or version on settle, by design (ADR-0011). Info, accepted.
+- **Untracked `checkbook example.webp`** at the repo root is a generic stock register image, not user data. It is not ignored, so leave it out of the commit (likely third-party copyright). This is not a security finding.
+
 ## Review 2026-12-08: chore/deps-2026-12 (Dependabot PR #45 on 8ff5dd7; Sentry 11.12.0 → 11.20.0 plus 14 minor/patch bumps)
 **No new findings. Ship.** Nothing adds an endpoint, data flow, role or trust boundary, so THREAT_MODEL.md is unchanged.
 

@@ -48,7 +48,7 @@ const err = (code: string, extra: object = {}) => ({
 
 describe("contract oracle", () => {
   it("parses all operations, the error registry and the §15 notification table", () => {
-    expect(operations.length).toBe(63);
+    expect(operations.length).toBe(64);
     expect(errorStatus.get("VALIDATION_FAILED")).toBe(400);
     expect(errorStatus.get("RATE_LIMITED")).toBe(429);
     expect(NOTIFICATIONS.get("new_sign_in")?.priority).toBe(true);

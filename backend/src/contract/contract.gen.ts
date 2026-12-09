@@ -2917,6 +2917,59 @@ export const operations: readonly ContractOperation[] = [
         "contentType": "application/json"
       }
     }
+  },
+  {
+    "operationId": "setTransactionSettled",
+    "method": "PUT",
+    "path": "/budgets/{budgetId}/transactions/{transactionId}/settled",
+    "session": "active",
+    "budgetRole": "member",
+    "reauth": false,
+    "pendingDeletionAllowed": false,
+    "idempotency": false,
+    "rateLimits": [],
+    "errorCodes": [
+      "NOT_FOUND"
+    ],
+    "parameters": [
+      {
+        "name": "budgetId",
+        "in": "path",
+        "required": true
+      },
+      {
+        "name": "transactionId",
+        "in": "path",
+        "required": true
+      }
+    ],
+    "requestBody": "TransactionSettledUpdate",
+    "responses": {
+      "200": {
+        "schema": "Transaction",
+        "contentType": "application/json"
+      },
+      "400": {
+        "schema": "ErrorBody",
+        "contentType": "application/json"
+      },
+      "401": {
+        "schema": "ErrorBody",
+        "contentType": "application/json"
+      },
+      "403": {
+        "schema": "ErrorBody",
+        "contentType": "application/json"
+      },
+      "404": {
+        "schema": "ErrorBody",
+        "contentType": "application/json"
+      },
+      "default": {
+        "schema": "ErrorBody",
+        "contentType": "application/json"
+      }
+    }
   }
 ];
 
@@ -4144,6 +4197,9 @@ export const contractSchemas: Readonly<Record<string, unknown>> = {
       "timezone": {
         "$ref": "#/$defs/Timezone"
       },
+      "checkbookEnabled": {
+        "type": "boolean"
+      },
       "version": {
         "$ref": "#/$defs/Version"
       }
@@ -4161,6 +4217,7 @@ export const contractSchemas: Readonly<Record<string, unknown>> = {
       "memberCount",
       "today",
       "currentMonth",
+      "checkbookEnabled",
       "createdAt",
       "updatedAt",
       "version"
@@ -4196,6 +4253,10 @@ export const contractSchemas: Readonly<Record<string, unknown>> = {
       "currentMonth": {
         "$ref": "#/$defs/Month",
         "description": "Current month in the budget timezone, at response time."
+      },
+      "checkbookEnabled": {
+        "type": "boolean",
+        "description": "Checkbook mode (ADR-0011). False for a new budget; only the owner changes it."
       },
       "createdAt": {
         "$ref": "#/$defs/Timestamp"
@@ -4894,6 +4955,7 @@ export const contractSchemas: Readonly<Record<string, unknown>> = {
       "payee",
       "memo",
       "splits",
+      "settled",
       "createdByUserId",
       "updatedByUserId",
       "createdAt",
@@ -4941,6 +5003,10 @@ export const contractSchemas: Readonly<Record<string, unknown>> = {
           "$ref": "#/$defs/TransactionSplit"
         }
       },
+      "settled": {
+        "type": "boolean",
+        "description": "Posted at the bank (checkbook mode, ADR-0011). False on create; changed\nonly by setTransactionSettled; kept by edits and when checkbook mode\nis switched off.\n"
+      },
       "createdByUserId": {
         "type": [
           "string",
@@ -4972,7 +5038,8 @@ export const contractSchemas: Readonly<Record<string, unknown>> = {
     "additionalProperties": false,
     "required": [
       "items",
-      "nextCursor"
+      "nextCursor",
+      "runningBalances"
     ],
     "properties": {
       "items": {
@@ -4992,6 +5059,50 @@ export const contractSchemas: Readonly<Record<string, unknown>> = {
             "type": "null"
           }
         ]
+      },
+      "runningBalances": {
+        "description": "Checkbook mode only (conditions in listTransactions). When an array,\nit has one entry per item, in the same order\n(`runningBalances[i].transactionId == items[i].id`).\n",
+        "oneOf": [
+          {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/$defs/RunningBalance"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    }
+  },
+  "RunningBalance": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "transactionId",
+      "balanceCents"
+    ],
+    "properties": {
+      "transactionId": {
+        "$ref": "#/$defs/Uuid"
+      },
+      "balanceCents": {
+        "$ref": "#/$defs/SignedCents",
+        "description": "Budget left after this transaction (ADR-0011): the month's planned\nexpense total minus the expense-category net of every transaction in\nthe month up to and including this one, in `date ASC, id ASC` order.\nThe newest transaction's value equals the month summary's\n`totals.expense.remainingCents`. Negative = overspent.\n"
+      }
+    }
+  },
+  "TransactionSettledUpdate": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "settled"
+    ],
+    "properties": {
+      "settled": {
+        "type": "boolean"
       }
     }
   },

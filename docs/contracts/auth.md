@@ -158,8 +158,8 @@ Applied by the backend in `onRequest`, before body parsing:
 
   The two-household isolation suite runs every DAL function with a scope for budget A against a database seeded with budget B.
 - **Roles:**
-  - **member:** can view and edit everything in the budget (transactions, splits, categories, plan entries, copy plan, summary) and can leave.
-  - **owner:** can additionally rename the budget or change its timezone, delete and restore it, invite people and revoke invitations, remove members, and **transfer ownership** to another member (ADR-0010). The owner cannot leave (`OWNER_CANNOT_LEAVE`) until they have transferred ownership.
+  - **member:** can view and edit everything in the budget (transactions, splits, categories, plan entries, copy plan, summary), can mark transactions settled, and can leave.
+  - **owner:** can additionally rename the budget, change its timezone or switch checkbook mode (ADR-0011), delete and restore it, invite people and revoke invitations, remove members, and **transfer ownership** to another member (ADR-0010). The owner cannot leave (`OWNER_CANNOT_LEAVE`) until they have transferred ownership.
 - **Deleted budgets (F-36):** invisible to every `/budgets/{budgetId}` route.
   - **Restore route** (`POST /me/deleted-budgets/{deletedBudgetId}/restore`): declares `x-budget-role: deleted_budget_owner`. Its handler obtains a branded **`DeletedBudgetScope`** only from `requireDeletedBudgetOwnership(userId, budgetId)` in `db/`. That function confirms, with a row lock, an `owner` membership on a budget soft-deleted no more than 30 days ago, and whose owner account is not pending deletion. It is the only constructor, and the restore DAL function accepts nothing else.
   - **List route** (`GET /me/deleted-budgets`): a user-scoped query that returns only budgets on which the caller holds the owner membership.
@@ -218,7 +218,7 @@ All require an `active` session and an account that is not pending deletion (els
 | Endpoint | Anonymous | User, not a member | Member | Owner |
 |---|---|---|---|---|
 | GET /budgets/{b} | 401 | 404 | ✓ | ✓ |
-| PATCH /budgets/{b} (rename, timezone) | 401 | 404 | 403 | ✓ |
+| PATCH /budgets/{b} (rename, timezone, checkbook mode) | 401 | 404 | 403 | ✓ |
 | DELETE /budgets/{b} | 401 | 404 | 403 | R |
 | POST /budgets/{b}/transfer-ownership | 401 | 404 | 403 | R |
 | GET /budgets/{b}/members | 401 | 404 | ✓ | ✓ |
@@ -234,6 +234,7 @@ All require an `active` session and an account that is not pending deletion (els
 | GET /budgets/{b}/months/{m}/summary | 401 | 404 | ✓ | ✓ |
 | GET, POST /budgets/{b}/transactions | 401 | 404 | ✓ | ✓ |
 | GET, PUT, DELETE /budgets/{b}/transactions/{t} | 401 | 404 | ✓ | ✓ |
+| PUT /budgets/{b}/transactions/{t}/settled | 401 | 404 | ✓ | ✓ |
 
 There is no "admin" column: no HTTP endpoint grants admin powers. Test-only endpoints (test-hooks.md) do not exist in production builds.
 

@@ -16,6 +16,7 @@ import {
   monthSummaryQuery,
   monthTransactionCountQuery,
   transactionListQuery,
+  transactionRunningBalanceQuery,
 } from "./queries.ts";
 import type { Database } from "./schema.ts";
 import { useTestDb } from "./test-support/harness.ts";
@@ -276,5 +277,90 @@ describe("query plans", () => {
     // correlated subquery would, is about 14x).
     const total = plan.reduce((sum, n) => sum + work(n), 0);
     expect(total).toBeLessThanOrEqual(5 * (monthTx + budgetSplits));
+  });
+
+  it("the checkbook running balance does the month summary's work on every page, never the table", async () => {
+    // data-model.md "Required indexes": no new index; the list index for the
+    // month range, splits by transaction or (budget_id, category_id), the
+    // categories key for kind and plan_entries (budget_id, month). Same bounds
+    // as the summary, for page 1 and for a page deep in the month.
+    const sizes = await t.admin.query<{
+      month_tx: number;
+      budget_splits: number;
+      cursor_date: string;
+      cursor_id: string;
+    }>(
+      `select (select count(*)::int from transactions
+                where budget_id = $1 and deleted_at is null
+                  and date >= '2026-11-01' and date < '2026-12-01') as month_tx,
+              (select count(*)::int from transaction_splits where budget_id = $1) as budget_splits,
+              x.date::text as cursor_date, x.id::text as cursor_id
+         from (select date, id from transactions
+                where budget_id = $1 and deleted_at is null
+                  and date >= '2026-11-01' and date < '2026-12-01'
+                order by date desc, id desc offset 1000 limit 1) x`,
+      [budgetId],
+    );
+    const row = sizes.rows[0];
+    const monthTx = row?.month_tx ?? 0;
+    const budgetSplits = row?.budget_splits ?? 0;
+    expect(monthTx).toBeGreaterThanOrEqual(2000);
+    const pages = [
+      transactionRunningBalanceQuery(budgetId, { month: "2026-11" }, 51),
+      transactionRunningBalanceQuery(
+        budgetId,
+        {
+          month: "2026-11",
+          after: { date: row?.cursor_date ?? "", id: row?.cursor_id ?? "" },
+        },
+        51,
+      ),
+    ];
+    for (const q of pages) {
+      expect((await q.execute(kdb())).rows).toHaveLength(51);
+      const plan = await explain(q.compile(kdb()));
+      for (const table of [
+        "transactions",
+        "transaction_splits",
+        "plan_entries",
+        "categories",
+      ])
+        expect(seqScans(plan, table)).toEqual([]);
+      expect(usesIndex(plan, "transactions_list_idx")).toBe(true);
+      expect(
+        usesIndex(plan, "transaction_splits_transaction_category_key") ||
+          usesIndex(plan, "transaction_splits_budget_category_idx"),
+      ).toBe(true);
+      expect(usesIndex(plan, "plan_entries_budget_month_idx")).toBe(true);
+
+      const analyzed = await explain(
+        q.compile(kdb()),
+        "analyze, timing off, format json",
+      );
+      const read = rowsRead(analyzed);
+      expect([...read.keys()].sort()).toEqual([
+        "categories",
+        "plan_entries",
+        "transaction_splits",
+        "transactions",
+      ]);
+      // Exactly the summary's bounds, on page 1 and deep in the month: the
+      // whole month is read once (the balance needs every older row), never
+      // other months or budgets.
+      expect(read.get("transactions") ?? 0).toBeLessThanOrEqual(monthTx);
+      expect(read.get("transaction_splits") ?? 0).toBeLessThanOrEqual(
+        budgetSplits,
+      );
+      expect(read.get("categories") ?? 0).toBeLessThanOrEqual(20);
+      expect(read.get("plan_entries") ?? 0).toBeLessThanOrEqual(20);
+      // No join blow-up. The window adds a sort and a few passes over the
+      // month's rows on top of the summary's joins: about 5.7x of
+      // (month transactions + budget splits) with the current plan (the
+      // summary is about 2.6x). Summing the older rows again for each
+      // balance (a correlated subquery instead of the window) would read
+      // about monthTx^2 / 2 = 2,000,000 rows, roughly 285x.
+      const total = analyzed.reduce((sum, n) => sum + work(n), 0);
+      expect(total).toBeLessThanOrEqual(8 * (monthTx + budgetSplits));
+    }
   });
 });

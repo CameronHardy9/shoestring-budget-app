@@ -7,13 +7,19 @@ import { isCalendarDate } from "../dates.ts";
 import type { CalendarDate, Month } from "../dates.ts";
 import { DalError, invalid, notFound, versionConflict } from "../errors.ts";
 import type {
+  RunningBalanceRecord,
   SplitRecord,
   TransactionPage,
   TransactionPosition,
   TransactionRecord,
 } from "../records.ts";
 import type { Direction } from "../schema.ts";
-import { TX_COLUMNS, transactionListQuery } from "../queries.ts";
+import type { TxRow } from "../queries.ts";
+import {
+  TX_COLUMNS,
+  transactionListQuery,
+  transactionRunningBalanceQuery,
+} from "../queries.ts";
 import type { BudgetScope } from "../scope.ts";
 import { assertBudgetScope, isUuid } from "../scope.ts";
 import type { IdempotencyInput } from "./common.ts";
@@ -35,21 +41,6 @@ export interface TransactionInput {
 }
 
 export interface ReplaceTransactionInput extends TransactionInput {
-  version: number;
-}
-
-interface TxRow {
-  id: string;
-  budget_id: string;
-  date: string;
-  direction: Direction;
-  amount_cents: number;
-  payee: string | null;
-  memo: string | null;
-  created_by_user_id: string | null;
-  updated_by_user_id: string | null;
-  created_at: Date;
-  updated_at: Date;
   version: number;
 }
 
@@ -185,6 +176,7 @@ async function attachSplits(
     payee: r.payee,
     memo: r.memo,
     splits: sortSplits(byTx.get(r.id) ?? []),
+    settled: r.settled_at !== null,
     createdByUserId: r.created_by_user_id,
     updatedByUserId: r.updated_by_user_id,
     createdAt: r.created_at,
@@ -223,12 +215,23 @@ export interface ListTransactionsOptions {
   limit?: number | undefined;
   /** Keyset position from the previous page (decoded from the MAC'd cursor). */
   after?: TransactionPosition | undefined;
+  /**
+   * Checkbook mode (ADR-0011): also compute each item's running balance. Ask
+   * exactly when the budget has checkbookEnabled, `month` is given and
+   * `categoryId` is not; asking without `month` or with `categoryId` throws
+   * TypeError (a caller bug, not a client error). Default false: the page's
+   * `runningBalances` is null and nothing extra is computed.
+   */
+  runningBalances?: boolean | undefined;
 }
 
 /**
  * GET /budgets/{b}/transactions: newest first (date DESC, id DESC), keyset
  * pagination on the partial index transactions_list_idx. A categoryId that is
- * not in this budget simply matches nothing.
+ * not in this budget simply matches nothing. With `runningBalances`, items and
+ * balances come from one statement over the whole month (data-model.md
+ * "Running balance"), so every page is right on its own and the newest
+ * transaction's balance equals the month summary's expense remainingCents.
  */
 export async function listTransactions(
   ctx: Ctx,
@@ -237,26 +240,84 @@ export async function listTransactions(
 ): Promise<TransactionPage> {
   assertBudgetScope(scope);
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 100);
+  const month = options.month;
+  if (options.runningBalances === true) {
+    if (month === undefined || options.categoryId !== undefined)
+      throw new TypeError(
+        "runningBalances needs month and no categoryId (ADR-0011)",
+      );
+  }
   if (options.categoryId !== undefined && !isUuid(options.categoryId))
-    return { items: [], next: null };
+    return { items: [], next: null, runningBalances: null };
   if (
     options.after &&
     (!isCalendarDate(options.after.date) || !isUuid(options.after.id))
   ) {
     throw invalid({ in: "query", field: "cursor", issue: "invalid_value" });
   }
-  const rows = await transactionListQuery(
-    ctx.db,
-    scope.budgetId,
-    options,
-    limit + 1,
-  ).execute();
+  let rows: TxRow[];
+  let balances: RunningBalanceRecord[] | null = null;
+  if (options.runningBalances === true && month !== undefined) {
+    const result = await transactionRunningBalanceQuery(
+      scope.budgetId,
+      { month, after: options.after },
+      limit + 1,
+    ).execute(ctx.db);
+    rows = result.rows;
+    balances = result.rows.slice(0, limit).map((r) => ({
+      transactionId: r.id,
+      balanceCents: r.balance_cents,
+    }));
+  } else {
+    rows = await transactionListQuery(
+      ctx.db,
+      scope.budgetId,
+      options,
+      limit + 1,
+    ).execute();
+  }
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return {
     items: await attachSplits(ctx, scope.budgetId, page),
     next: rows.length > limit && last ? { date: last.date, id: last.id } : null,
+    runningBalances: balances,
   };
+}
+
+/**
+ * PUT /budgets/{b}/transactions/{t}/settled (ADR-0011): sets the absolute
+ * state and returns the transaction. Settling keeps the first settled time;
+ * unsettling clears it. Takes no version and changes none of `version`,
+ * `updatedAt`, `updatedByUserId` (the version trigger skips settled-only
+ * updates). Allowed whether or not checkbook mode is on. NOT_FOUND for a
+ * missing, soft-deleted or other budget's transaction.
+ */
+export async function setTransactionSettled(
+  ctx: Ctx,
+  scope: BudgetScope,
+  transactionId: string,
+  settled: boolean,
+): Promise<TransactionRecord> {
+  assertBudgetScope(scope);
+  if (typeof settled !== "boolean")
+    throw new TypeError("settled must be a boolean");
+  if (!isUuid(transactionId)) throw notFound();
+  return withTx(ctx, async (tx) => {
+    // Only rows whose state actually changes are updated: a no-op UPDATE
+    // still bumps version (the trigger skips only a real settled_at-only
+    // change), and this keeps the first settled_at on a repeat. A concurrent
+    // settle waits for the row lock and then re-checks this WHERE.
+    await tx.db
+      .updateTable("transactions")
+      .set({ settled_at: settled ? tx.clock() : null })
+      .where("budget_id", "=", scope.budgetId)
+      .where("id", "=", transactionId)
+      .where("deleted_at", "is", null)
+      .where("settled_at", settled ? "is" : "is not", null)
+      .execute();
+    return getTransaction(tx, scope, transactionId);
+  });
 }
 
 async function insertSplits(

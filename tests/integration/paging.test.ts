@@ -12,6 +12,8 @@ import { seedWorld } from "../support/world.ts";
 interface Page {
   items: { id: string; date: string; splits: { categoryId: string }[] }[];
   nextCursor: string | null;
+  /** Checkbook mode only (ADR-0011); the world's budget has it off. */
+  runningBalances: { transactionId: string; balanceCents: number }[] | null;
 }
 
 async function walk(
@@ -69,6 +71,8 @@ describe("cursor paging", () => {
     );
     expect(pages.map((p) => p.items.length)).toEqual([50, 50, 21]);
     expect(pages.at(-1)!.nextCursor).toBeNull();
+    // Required and present on every page, null with checkbook mode off.
+    for (const p of pages) expect(p).toHaveProperty("runningBalances", null);
     expect(ids).toEqual(all.map((t) => t.id));
   });
 
@@ -103,6 +107,7 @@ describe("cursor paging", () => {
     expect(nov.ids).toEqual(
       all.filter((t) => t.date.startsWith("2026-11")).map((t) => t.id),
     );
+    for (const p of nov.pages) expect(p.runningBalances).toBeNull();
     const byCat = await walk(
       w.owner.client,
       `/budgets/${w.budget.id}/transactions`,

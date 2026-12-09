@@ -21,3 +21,6 @@ export type Transaction = Schemas["Transaction"];
 export type TransactionCreate = Schemas["TransactionCreate"];
 export type TransactionPage = Schemas["TransactionPage"];
 export type Direction = Schemas["Direction"];
+export type RunningBalance = Schemas["RunningBalance"];
+export type TransactionSettledUpdate = Schemas["TransactionSettledUpdate"];
+export type BudgetUpdate = Schemas["BudgetUpdate"];

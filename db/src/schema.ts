@@ -222,6 +222,7 @@ export interface BudgetsTable {
   name: string;
   timezone: string;
   currency: Defaulted<string>;
+  checkbook_enabled: Defaulted<boolean>;
   created_at: Timestamp;
   updated_at: Timestamp;
   version: Generated<number>;
@@ -288,6 +289,8 @@ export interface TransactionsTable {
   updated_at: Timestamp;
   version: Generated<number>;
   deleted_at: Timestamp | null;
+  /** ADR-0011: written only by setTransactionSettled; no version bump. */
+  settled_at: Timestamp | null;
 }
 
 export interface TransactionSplitsTable {

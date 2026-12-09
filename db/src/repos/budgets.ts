@@ -44,6 +44,7 @@ export async function listBudgetsForUser(
       "b.id",
       "b.name",
       "b.timezone",
+      "b.checkbook_enabled",
       "b.created_at",
       "b.updated_at",
       "b.version",
@@ -67,6 +68,7 @@ export async function listBudgetsForUser(
     myRole: r.role,
     memberCount: r.member_count,
     ...budgetCalendar(now, r.timezone),
+    checkbookEnabled: r.checkbook_enabled,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     version: r.version,
@@ -227,10 +229,15 @@ export async function getBudget(
 export interface UpdateBudgetInput {
   name?: string | undefined;
   timezone?: string | undefined;
+  /**
+   * Checkbook mode (ADR-0011). Switching it off never touches any
+   * transaction's settled state.
+   */
+  checkbookEnabled?: boolean | undefined;
   version: number;
 }
 
-/** PATCH /budgets/{b}: owner only; optimistic version. */
+/** PATCH /budgets/{b}: owner only (a member gets FORBIDDEN); optimistic version, bumps it. */
 export async function updateBudget(
   ctx: Ctx,
   scope: BudgetScope,
@@ -241,6 +248,9 @@ export async function updateBudget(
     const changes = {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
+      ...(input.checkbookEnabled !== undefined
+        ? { checkbook_enabled: input.checkbookEnabled }
+        : {}),
       updated_at: tx.clock(),
     };
     const updated = await tx.db

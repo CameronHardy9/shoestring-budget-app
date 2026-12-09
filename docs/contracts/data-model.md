@@ -7,7 +7,7 @@ Postgres, plain-SQL migrations (dbmate), Kysely. Decisions behind this: ADR-0004
 - **Timestamps:** `timestamptz`, stored UTC. Every table has `created_at`; every mutable table has `updated_at`. Values that rules depend on (expiries, windows, `created_at`, "today") come from the application's injectable clock so tests can freeze time (test-hooks.md); `DEFAULT now()` is only a fallback.
 - **Money:** `bigint` USD cents. No floats or `numeric` in storage or arithmetic. Amount columns carry a range `CHECK`. Currency is fixed: `budgets.currency = 'USD'` by `CHECK`.
 - **Calendar values:** transaction dates are `date`. Months are `date` with `CHECK (extract(day from month) = 1)`.
-- **Versioning:** user-editable rows (`budgets`, `categories`, `plan_entries`, `transactions`) have `version integer NOT NULL DEFAULT 1 CHECK (version >= 1)`, incremented by exactly 1 on every update. Updates are `... WHERE id = $1 AND version = $2`; zero rows updated → `VERSION_CONFLICT`.
+- **Versioning:** user-editable rows (`budgets`, `categories`, `plan_entries`, `transactions`) have `version integer NOT NULL DEFAULT 1 CHECK (version >= 1)`, incremented by exactly 1 on every update. Updates are `... WHERE id = $1 AND version = $2`; zero rows updated → `VERSION_CONFLICT`. **One exception (ADR-0011):** an update of `transactions` that changes only `settled_at` takes no `version`, and changes neither `version` nor `updated_at` nor `updated_by_user_id` (the version trigger skips it).
 - **Tenancy:** every budget-owned table has `budget_id NOT NULL`. Child rows reference parents with **composite FKs that include `budget_id`**, so a row can never point at another budget's data. Every DAL function takes a `BudgetScope` (ADR-0006) and filters by its `budget_id`.
 - **Text:** trimmed, Unicode NFC, no control characters (C0 U+0000–U+001F, DEL and C1 U+007F–U+009F), and **no bidirectional control characters** (F-48): U+061C, U+200E, U+200F, U+202A–U+202E and U+2066–U+2069. This applies to every user-text column (`users.display_name`, `budgets.name`, `categories.name`, `webauthn_credentials.name`, `transactions.payee`, `transactions.memo`); a violation is 400 `VALIDATION_FAILED` with issue `invalid_value`. Other format characters stay allowed (U+200D is needed for emoji sequences; U+200B counts as whitespace for trimming). Unicode look-alike punctuation (e.g. U+3002, U+FF0E) is legitimate text and is handled on output: emails defang it (auth.md §15 "Email content rules"). Length limits are counted in Unicode code points (same as JSON Schema `maxLength`), enforced in the API and by `CHECK (char_length(x) BETWEEN …)` in the database; the database's `is_clean_text` CHECK also rejects the control and bidi characters above. Emails use `citext` and are stored lowercased.
 - **Enums:** Postgres enum types or `text` + `CHECK`. Values match the API exactly.
@@ -203,6 +203,7 @@ PK `(user_id, key)`. Inserted **in the same database transaction** as the create
 | name | text NOT NULL (1–60) | **Sensitive** | |
 | timezone | text NOT NULL | | IANA name, validated by the API; defines "today" and "current month" only |
 | currency | char(3) NOT NULL DEFAULT 'USD' CHECK (currency = 'USD') | | kept for a future multi-currency ADR |
+| checkbook_enabled | boolean NOT NULL DEFAULT false | Internal | checkbook mode (ADR-0011); changed only by the owner through `updateBudget` (bumps `version`). Switching it off never touches `transactions.settled_at`. |
 | created_at, updated_at, version | | | |
 | deleted_at | timestamptz NULL | | soft delete; restorable by its owner until `deleted_at + 30 days`, then purged (ADR-0010) |
 
@@ -273,6 +274,7 @@ Unique `(category_id, month)`. Index `(budget_id, month)`. A missing entry means
 | created_by_user_id, updated_by_user_id | uuid NULL FK → users ON DELETE SET NULL | | |
 | created_at, updated_at, version | | | |
 | deleted_at | timestamptz NULL | | soft delete; purged after 30 days |
+| settled_at | timestamptz NULL | Internal | checkbook mode (ADR-0011): API `settled = settled_at IS NOT NULL`; set from the app clock by `setTransactionSettled` only (re-settling keeps the first value; unsettling sets NULL). NULL on create; kept by `replaceTransaction` (which never writes it) and by switching checkbook mode off. Not exported. |
 Unique `(budget_id, id)`. Index `(budget_id, date DESC, id DESC) WHERE deleted_at IS NULL` (list and month range).
 
 ### transaction_splits
@@ -308,6 +310,7 @@ Invariants (DB): **splits sum to the parent and there is at least one**, enforce
 - **Month of a transaction:** the `YYYY-MM` of its `date`. No timezone conversion.
 - **Budget today / current month:** the app clock's current instant converted to `budgets.timezone`.
 - **Month summary:** ADR-0004 formulas over non-deleted transactions with `date` in the month, joined to their splits.
+- **Running balance (checkbook mode, ADR-0011):** for month M, `P` = sum of `plan_entries.amount_cents` for M over **expense** categories (archived included; equals the summary's `totals.expense.plannedCents`). For each non-deleted transaction t in M, `net(t)` = sum of its splits in expense categories, positive for `outflow` and negative for `inflow` (0 when it has no expense split). `balance(t) = P − Σ net(u)` over transactions u in M with `(u.date, u.id) <= (t.date, t.id)`. The latest transaction's balance therefore equals `totals.expense.remainingCents`. Computed in one statement over the whole month (e.g. a window `SUM(...) OVER (ORDER BY date, id)` in a CTE), with the cursor and limit applied afterwards, so it never depends on earlier pages.
 
 ## Deletion and purge
 Run by the daily `purge` admin command (admin-commands.md); each step is idempotent and logs only counts.
@@ -328,5 +331,6 @@ Scope: every non-deleted budget the user is a member of, including entries made 
 
 ## Required indexes for performance (EXPLAIN-checked by data-engineer)
 - Transaction list: `transactions (budget_id, date DESC, id DESC) WHERE deleted_at IS NULL`; category filter via `transaction_splits (budget_id, category_id)`.
+- Running balance (checkbook list): no new index; the list index for the month range, `transaction_splits (transaction_id)`, the `categories` key for `kind`, and `plan_entries (budget_id, month)`. Same EXPLAIN bounds as the month summary (ARCHITECTURE "Non-functional requirements", API latency): no seq scans; per table at most the month's transactions and their splits, on every page.
 - Month summary: the list index for the month range, plus `transaction_splits (transaction_id)` and `plan_entries (budget_id, month)`.
 - Membership check (every budget request): `budget_members` PK.

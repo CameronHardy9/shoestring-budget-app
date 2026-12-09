@@ -6,7 +6,10 @@
 // change (2026-11-01, entered at 01:30 local twice), splits across expense and
 // income categories, a refund larger than the month's spending, unplanned
 // spending, an archived category with history, a soft-deleted transaction and
-// a pending invitation. Plus a solo user with a separate budget (isolation).
+// a pending invitation. Checkbook mode (ADR-0011) is on for the household,
+// with everything dated up to 2026-12-10 settled two days after its date and
+// later transactions not yet. Plus a solo user with a separate budget
+// (isolation; checkbook mode off).
 //
 // Deterministic: a fixed clock and seeded UUIDv7s, so ids and timestamps are
 // identical on every run. Idempotent: does nothing if the demo owner exists.
@@ -114,6 +117,7 @@ export async function seedDemoData(
   };
 
   let count = 0;
+  const household: { id: string; date: string }[] = [];
   const add = async (
     scope: BudgetScope,
     date: string,
@@ -124,7 +128,7 @@ export async function seedDemoData(
     clock.set(extra.at ?? `${date}T17:00:00.000Z`);
     const amountCents = splits.reduce((a, [, c]) => a + c, 0);
     count++;
-    return dal.transactions.createTransaction(scope, {
+    const created = await dal.transactions.createTransaction(scope, {
       date,
       direction,
       amountCents,
@@ -135,6 +139,8 @@ export async function seedDemoData(
         amountCents: cents,
       })),
     });
+    household.push({ id: created.value.id, date });
+    return created;
   };
   const cents = (min: number, max: number) =>
     Math.round(min + rand() * (max - min));
@@ -286,6 +292,23 @@ export async function seedDemoData(
     mistake.value.version,
   );
   count--;
+
+  // Checkbook mode: settled two days after the date, up to 2026-12-10.
+  const toSettle = household
+    .filter((x) => x.id !== mistake.value.id && x.date <= "2026-12-10")
+    .sort((a, b) =>
+      a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1,
+    );
+  for (const x of toSettle) {
+    clock.set(`${x.date}T15:00:00.000Z`);
+    clock.advance(2 * 86_400_000);
+    await dal.transactions.setTransactionSettled(memberScope, x.id, true);
+  }
+  clock.set("2026-12-18T15:00:00.000Z");
+  await dal.budgets.updateBudget(ownerScope, {
+    checkbookEnabled: true,
+    version: (await dal.budgets.getBudget(ownerScope)).version,
+  });
 
   // A pending invitation to someone without an account yet.
   clock.set("2026-12-20T15:00:00.000Z");
