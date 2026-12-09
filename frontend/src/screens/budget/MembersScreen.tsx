@@ -63,12 +63,14 @@ const INVITE_COPY = {
   duplicate: "An invitation is already waiting for this email.",
 };
 
-function timezones(current: string): string[] {
+/** Every time zone the browser knows, plus any shown value it doesn't. */
+function timezones(...current: string[]): string[] {
   const all =
     typeof Intl.supportedValuesOf === "function"
       ? Intl.supportedValuesOf("timeZone")
       : [];
-  return all.includes(current) ? all : [current, ...all];
+  const missing = [...new Set(current)].filter((tz) => !all.includes(tz));
+  return missing.length > 0 ? [...missing, ...all] : all;
 }
 
 function InviteForm({ budgetId }: { budgetId: string }) {
@@ -208,16 +210,29 @@ function Invitations({ budgetId }: { budgetId: string }) {
   );
 }
 
+/**
+ * Owner only: rename the budget or change its time zone. Not keyed by version:
+ * a field holds the person's edit (null = untouched, so it follows the latest
+ * budget), kept across any refetch (the checkbook switch, someone else's
+ * change) and on failure; a save always sends the latest `budget.version`. On
+ * VERSION_CONFLICT it loads the latest budget and asks for a second Save.
+ */
 function BudgetDetails({ budget }: { budget: Schemas["Budget"] }) {
   const client = useQueryClient();
   const toast = useToast();
-  const [name, setName] = useState(budget.name);
-  const [timezone, setTimezone] = useState(budget.timezone);
+  const [nameEdit, setNameEdit] = useState<string | null>(null);
+  const [timezoneEdit, setTimezoneEdit] = useState<string | null>(null);
+  const name = nameEdit ?? budget.name;
+  const timezone = timezoneEdit ?? budget.timezone;
   const action = useAction();
   const conflict =
     action.error instanceof ApiError &&
     action.error.code === "VERSION_CONFLICT";
   const changed = name.trim() !== budget.name || timezone !== budget.timezone;
+  // Editing answers the conflict notice; other errors stay until the next save.
+  const edited = () => {
+    if (conflict) action.setError(null);
+  };
   return (
     <form
       className="flex flex-col gap-3"
@@ -225,19 +240,34 @@ function BudgetDetails({ budget }: { budget: Schemas["Budget"] }) {
       onSubmit={(e) => {
         e.preventDefault();
         if (!changed || name.trim() === "") return;
+        const sentName = nameEdit;
+        const sentTimezone = timezoneEdit;
         void action.run(async () => {
-          await unwrap(
-            api.PATCH("/budgets/{budgetId}", {
-              params: { path: { budgetId: budget.id } },
-              body: {
-                version: budget.version,
-                ...(name.trim() !== budget.name ? { name: name.trim() } : {}),
-                ...(timezone !== budget.timezone ? { timezone } : {}),
-              },
-            }),
-          );
-          await invalidateBudget(client, budget.id);
-          toast("Budget updated");
+          try {
+            const saved = await unwrap(
+              api.PATCH("/budgets/{budgetId}", {
+                params: { path: { budgetId: budget.id } },
+                body: {
+                  version: budget.version,
+                  ...(name.trim() !== budget.name ? { name: name.trim() } : {}),
+                  ...(timezone !== budget.timezone ? { timezone } : {}),
+                },
+              }),
+            );
+            // Show the saved values at once (and the new version); an edit
+            // made while saving stays.
+            client.setQueryData(keys.budget(budget.id), saved);
+            setNameEdit((v) => (v === sentName ? null : v));
+            setTimezoneEdit((v) => (v === sentTimezone ? null : v));
+            toast("Budget updated");
+            await invalidateBudget(client, budget.id);
+          } catch (error) {
+            // Someone changed the budget: load the latest (and its version),
+            // keep what was typed, and say so.
+            if (error instanceof ApiError && error.code === "VERSION_CONFLICT")
+              await invalidateBudget(client, budget.id);
+            throw error;
+          }
         });
       }}
     >
@@ -245,18 +275,22 @@ function BudgetDetails({ budget }: { budget: Schemas["Budget"] }) {
         label="Budget name"
         maxLength={60}
         value={name}
-        onChange={setName}
+        onChange={(v) => {
+          setNameEdit(v);
+          edited();
+        }}
       />
       <label className="flex flex-col gap-1.5 text-sm font-medium text-fg">
         Time zone
         <select
           value={timezone}
           onChange={(e) => {
-            setTimezone(e.target.value);
+            setTimezoneEdit(e.target.value);
+            edited();
           }}
           className="min-h-touch rounded-md border border-line-strong bg-surface px-3 text-base text-fg"
         >
-          {timezones(budget.timezone).map((tz) => (
+          {timezones(timezone, budget.timezone).map((tz) => (
             <option key={tz} value={tz}>
               {tz.replace(/_/g, " ")}
             </option>
@@ -595,7 +629,7 @@ export default function MembersScreen() {
             <Invitations budgetId={budget.id} />
           </Section>
           <Section title="Budget" id="budget-heading">
-            <BudgetDetails key={budget.version} budget={budget} />
+            <BudgetDetails budget={budget} />
           </Section>
           <Section title="Checkbook" id="checkbook-heading">
             <CheckbookSwitch budget={budget} />
