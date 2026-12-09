@@ -1,2 +1,3 @@
 - [iOS keyboard focus theft](ios-keyboard-focus-theft.md) — taps steal focus from inputs; refocusing flickered on a real iPhone (#36), custom chips in #40; WebKit emulation is not proof
+- [Reduced-motion pending transitions](reduced-motion-pending-transitions.md) — stale getComputedStyle in WebKit e2e = global 0.01ms transition; container scratch-spec repro
 - [Preview harness repro](diagnostic-preview-harness.md) — backend-free repro: vite preview.html + Playwright WebKit focus logging

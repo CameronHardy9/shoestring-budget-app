@@ -50,6 +50,7 @@ next to the code in each area and belong to that area's owner.
 - One backend holds global state (database, frozen clock, in-memory limiter, outbox), so **files and tests run serially in one worker**. `support/setup.ts` resets everything before **every** test and freezes the clock at `DEFAULT_NOW` (2026-11-16T15:00Z). No test depends on another or on its order.
 - No fixed sleeps (ESLint bans `setTimeout`). Move the app clock, or wait on a condition (`db-locks.ts` polls `pg_stat_activity`). Rate-limit windows read the app clock, so `advanceClock` opens them; the reset clears them.
 - Property tests are seeded per operation (`FC_SEED` overrides, `FC_RUNS=5` multiplies runs for local exploration). fast-check prints the seed and shrunk counterexample.
+- Assert computed styles with `toHaveCSS` / `expect.poll`, never a one-shot `evaluate(getComputedStyle)` after a state change: under reduced motion the app's CSS leaves a 0.01 ms transition on every property, and headless WebKit keeps the old value until its next rendering update (up to ~800 ms). Discrete layout probes (position, overflow, sizes) are fine.
 - Flaky tests are fixed or quarantined with a written reason. `retry: 0`.
 - Known product bugs: `it.fails` with `TODO(BUG-n, owner)` and the report's cross-area entry. Remove `.fails` when fixed (Vitest then fails, prompting it).
 - Mind the fixed 1 s answers (F-22) of password-reset request, email-change request and budget-invitation create: seed through the DAL unless that call is under test.

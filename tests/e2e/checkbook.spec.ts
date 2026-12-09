@@ -146,10 +146,29 @@ test.describe("checkbook mode", () => {
     await tick(page, r);
     await expect(r).toHaveAttribute("data-settled", "true");
     await expect(box(r)).toBeChecked();
-    // Green: the row itself is painted (the "+" button's colour), not the list's.
-    const green = await background();
-    expect(green, "a settled row has its own background").not.toBe(plain);
-    expect(green).not.toBe("rgba(0, 0, 0, 0)");
+    // Green: the row itself is painted (the "+" button's colours), not the
+    // list's. e2e runs with reduced motion, which leaves a 0.01 ms transition
+    // on every property: in WebKit the new colours only land at the next
+    // rendering update, so assert with retries (tests/CLAUDE.md).
+    const fab = await page.getByTestId("quick-add-open").evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { background: s.backgroundColor, text: s.color };
+    });
+    expect(fab.background, "the + button is painted").not.toBe(
+      "rgba(0, 0, 0, 0)",
+    );
+    await expect(
+      r,
+      "a settled row has the + button's background (owner: frontend-engineer)",
+    ).toHaveCSS("background-color", fab.background);
+    await expect(r, "a settled row has its own background").not.toHaveCSS(
+      "background-color",
+      plain,
+    );
+    await expect(
+      r,
+      "a settled row has the + button's text colour (owner: frontend-engineer)",
+    ).toHaveCSS("color", fab.text);
     // Only that row.
     await expect(row(page, "Payroll")).toHaveAttribute("data-settled", "false");
     await expect(

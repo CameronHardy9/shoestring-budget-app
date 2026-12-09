@@ -91,3 +91,7 @@ Learned on checkbook mode (2026-12-08, PW 1.65.1):
 - **Same-date list order is creation order:** db/src/ids.ts UUIDv7s are monotonic within one process, so rows created later on the same date sort newer. Visual data may rely on it; a tie across a date boundary or an income-only row would otherwise reorder balances.
 - **Regenerating only some baselines:** delete those PNGs, then run e2e.sh's container `docker run` by hand against the e2e-up stack (`set -a; . tests/.env.stack`, plus HOST_UID/HOST_GID, `CI=` empty) with `pnpm --filter ./tests run visual -g "<name>"` (~1 min instead of 8). Then a full `make e2e` to compare everything. The image runs Node 26 (engine WARN only).
 - A visual baseline is only as good as its first screen: iPhone SE is 320x568, so put the states under test (e.g. settled vs unsettled) in the top ~3 rows.
+
+Learned fixing the checkbook colour race (2026-12-09, CI on PR #46):
+- **Computed colours lag in WebKit under reduced motion:** index.css sets `transition-duration: 0.01ms !important` (property `all`), so a class change is a pending transition; headless WebKit shows the start value until its next rendering update (up to ~820 ms). Use `toHaveCSS`/`expect.poll`, never a one-shot getComputedStyle after a state change (rule now in tests/CLAUDE.md).
+- Running any Playwright spec in the pinned container: the e2e.sh `docker run` with `pnpm --filter ./tests run ui <spec> --project=... --repeat-each=N` instead of `visual` (no prod build needed for non-csp-prod specs). 18 checkbook tests ~36 s; 120 on iphone-webkit ~3.6 min.
