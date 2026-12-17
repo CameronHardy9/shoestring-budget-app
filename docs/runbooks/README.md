@@ -1,5 +1,5 @@
 # Runbooks
-Owner: sre. One file per alert and per routine operation. Platform accepted by the owner on 2026-11-12 (Cloud Run + Neon, DNS on Cloudflare). Status: **drafts pending the first deploy.** No command in these runbooks has been run against production yet. Start with [bootstrap-production.md](bootstrap-production.md).
+Owner: sre. One file per alert and per routine operation. Platform accepted by the owner on 2026-11-12 (Cloud Run + Neon, DNS on Cloudflare). Status: production is live (first deploy 2026-11-19). deploy.md is proven by three deploys (see its Deploy log); runbooks still marked Draft below haven't been run for real yet. A new environment starts with [bootstrap-production.md](bootstrap-production.md).
 
 Each runbook has: **When to use** · **Steps** (exact commands) · **Verify** · **Back out**
 
@@ -17,7 +17,7 @@ Production commands are run by the **owner** only. Agents prepare them.
 CI builds every image (linux/amd64 only; a Mac build is arm64 and is never published) and pushes it to GHCR. Deploys first verify each digest's attestation (`gh attestation verify`, mandatory, F-67), then copy that **digest** (`crane copy …@$DIGEST`, never the tag) to the Artifact Registry repo `shoestring` (us-east1) and deploy by digest, never by tag, never rebuilt. All three GHCR packages are **public** (owner ruling 2026-11-17; free private storage is only 500 MB), so `crane digest`/`crane copy` from GHCR need no credentials (no `read:packages` token); only AR needs `gcloud auth configure-docker`. They contain no secrets, and the app image's SPA is public anyway. GHCR paths are lowercase: `GH_REPO_LC=$(printf '%s' "$GH_REPO" | tr '[:upper:]' '[:lower:]')` (the repo slug has capitals; bash 3.2 has no `${,,}`).
 | Image | GHCR | AR package | Runs | Updated by |
 |---|---|---|---|---|
-| App (Dockerfile target `runtime`) | `ghcr.io/${GH_REPO_LC}:sha-<sha>` | `app` | service `shoestring`; jobs `shoestring-purge`, `shoestring-admin`, `shoestring-rewrap-mfa` (command `/nodejs/bin/node,/app/dist/admin.js`) | every deploy (deploy.md steps 4 and 6); rollback.md |
+| App (Dockerfile target `runtime`) | `ghcr.io/${GH_REPO_LC}:sha-<sha>` | `app` | service `shoestring`; jobs `shoestring-purge`, `shoestring-admin`, `shoestring-rewrap-mfa` (command `/nodejs/bin/node,/app/dist/admin.js`) | every deploy (deploy.md step 4 for the service, 6b for the jobs); rollback.md |
 | Migrate (target `migrate`) | `ghcr.io/$GH_REPO_LC-migrate:sha-<sha>` | `migrate` | job `shoestring-migrate` only; its entrypoint runs the migration (no command or args) | every deploy, **same SHA as the app** (deploy.md step 3); never on rollback |
 | Backup (`Dockerfile.backup`) | `ghcr.io/$GH_REPO_LC-backup:sha-<sha>` | `backup` | job `shoestring-backup` only | the owner, by hand (bootstrap-production.md step 12g) |
 
@@ -79,7 +79,7 @@ Encryption at rest: Neon's disk encryption (provider), Cloud Storage's default e
 | Scheduler | **Cloud Scheduler** job `shoestring-purge-daily`, `0 8 * * *` UTC (1st of 3 free jobs; `shoestring-backup-nightly` is the 2nd, leaving 1 spare) |
 | Runs | Cloud Run Job `shoestring-purge`: the **same image** as the service, command `/nodejs/bin/node /app/dist/admin.js purge --yes` (no `node` on the distroless PATH), its own service account `shoestring-purge@` with **`DATABASE_URL` only** (F-02). Output and logs are **counts only** (OD-3). |
 | Why not GitHub Actions cron | It would copy a production database credential into GitHub, and its logs are public. It can also be delayed, or disabled after 60 days. Cloud Scheduler keeps the secret in GCP. Other admin commands **never** run in GitHub Actions (OD-3). |
-| Image kept current | The deploy updates the job's image to the new digest right after traffic moves (deploy.md step 6). |
+| Image kept current | The deploy updates the job's image to the new digest right after traffic moves (deploy.md step 6b). |
 | Idempotent | Yes (admin-commands.md), so a retry or a manual re-run is safe. `--max-retries=1`. |
 | Monitoring | Sentry cron monitor `purge` (the backend wraps the command in a check-in): it alerts if the run is missing (> 26 h) or fails. Exit codes ≠ 0 also show as failed executions in the Cloud Run console. |
 | Manual run | `gcloud run jobs execute shoestring-purge --region us-east1 --project "$PROJECT" --wait` · dry run: `--args="purge,--dry-run,--yes"` |
@@ -90,9 +90,9 @@ Encryption at rest: Neon's disk encryption (provider), Cloud Storage's default e
 |---|---|---|
 | [bootstrap-production.md](bootstrap-production.md) | One-time setup: operator MFA (F-03), projects, IAM, WIF, Neon, secrets, GitHub environments, email + DMARC, Sentry (11b), first deploy, monitoring (13), hop-count probe (F-08), domain mapping on Cloudflare, launch checks | Draft. Steps 1–11b runnable now; 12+ need the app |
 | [billing-protection.md](billing-protection.md) | Budgets, spend cap (kill switch fallback), quotas, registry cleanup, log limits, Neon limits, monthly free-tier check | Draft, run inside bootstrap |
-| [deploy.md](deploy.md) | Deploy a release (migrate → no-traffic revision → readiness and F-10 gate → shift traffic) | Draft, pending first deploy |
-| [rollback.md](rollback.md) | Move traffic back to the previous revision in one command | Draft, rehearse after the second deploy |
-| [restore.md](restore.md) | Neon point-in-time or nightly-dump restore, then the post-restore revocation (F-11); restore drill. Last tested: **never** | Draft, drill required before launch |
+| [deploy.md](deploy.md) | Deploy a release (CI publish check → migrate → no-traffic revision → readiness, version and F-10 gate → shift traffic); Deploy log | Proven (3 deploys; last 2026-12-09) |
+| [rollback.md](rollback.md) | Move traffic back to the previous revision in one command, then check the version it lands on | Not yet needed; no rehearsal recorded |
+| [restore.md](restore.md) | Neon point-in-time or nightly-dump restore, then the post-restore revocation (F-11); restore drill. Last tested: **2026-11-23** (drill, pass) | Draft; next drill due quarterly |
 | [rotate-secret.md](rotate-secret.md) | Rotate any credential, including the `APP_KEYRING` (add key → rewrap → remove, gated by readyz) | Draft; keyring section needs backend support |
 | [admin-commands.md](admin-commands.md) | Owner admin commands as Cloud Run jobs (`shoestring-admin`, `shoestring-rewrap-mfa`); target email in `--args` (R-12 accepted); two-step confirmation; IDs and counts only (F-02); `reset-mfa` identity check; `security-events` | Draft, needs the backend CLI |
 | [site-down.md](site-down.md) | Alert A1: `/api/healthz` failing | Draft |
@@ -101,7 +101,7 @@ Encryption at rest: Neon's disk encryption (provider), Cloud Storage's default e
 | [backup-missed.md](backup-missed.md) | Alert A4: `shoestring-backup` job heartbeat missing or failed | Draft |
 | [billing-alert.md](billing-alert.md) | Alert A5: budget threshold crossed or spend cap reached | Draft |
 | [email-quota.md](email-quota.md) | Alert A6: daily email sends at 60% / 100% of quota (F-09, F-60) | Draft, needs backend quota events |
-| [sentry-data-check.md](sentry-data-check.md) | Check that nothing sensitive reached Sentry, prove the scrubber with a synthetic canary (deploy/scripts/sentry-canary.sh), and purge leaked data | Draft, run at bootstrap step 11b |
+| [sentry-data-check.md](sentry-data-check.md) | Check that nothing sensitive reached Sentry, prove the scrubber with a synthetic canary (deploy/scripts/sentry-canary.sh), and purge leaked data | In use; canary last passed 2026-11-25 |
 | breach-response.md | Outline for suspected data exposure (with security-reviewer) | Planned |
 | phone-debugging.md | Safari Web Inspector / chrome://inspect against `make dev` (test hooks off on the LAN, F-30) | Planned, after ci-engineer's LAN binding |
 

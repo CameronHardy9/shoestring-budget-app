@@ -189,7 +189,7 @@ gcloud artifacts repositories set-cleanup-policies shoestring --project="$PROJEC
 |---|---|---|---|
 | Serving revision | `app@<digest>` | `prod-current` | deploy.md step 7; rollback.md step 4 |
 | Rollback target (the previous revision) | `app@<digest>` | `prod-previous` | deploy.md step 7 |
-| `shoestring-purge`, `-admin`, `-rewrap-mfa` | same digest as the serving revision | `prod-current` | deploy.md steps 6–7; rollback.md steps 3–4 |
+| `shoestring-purge`, `-admin`, `-rewrap-mfa` | same digest as the serving revision | `prod-current` | deploy.md steps 6b–7; rollback.md steps 3–4 |
 | `shoestring-migrate` | `migrate@<digest>` | `migrate:prod-current` | deploy.md steps 3 and 7 (rollback leaves it) |
 | `shoestring-backup` | `backup@<digest>` | `prod-backup` | bootstrap-production.md 12g "Rolling the backup image" (F-68), never by deploys |
 
@@ -303,7 +303,7 @@ gcloud logging read 'protoPayload.serviceName="artifactregistry.googleapis.com" 
 ```
 **Pass:** `"dryRun": false`, `"policies": 5`, and one `UpdateRepository` entry from you at the time you ran D. Then re-run **block A**: it should print `"dryRun": false` and `POLICY OK`. Re-run **block B**: all 7 `OK`.
 
-**F. Verify the next day** (after at least 24 hours, so a cleanup run has happened)
+**F. Verify the next day** (read-only). Run it at **the first 09:30 UTC that comes at least 24 hours after block D**, or any time later. The 24 hours let a cleanup run happen. Waiting for 09:30 UTC means that morning's purge (08:00) and backup (09:15) ran after the cleanup, which item 2 needs. For block D at 23:14 UTC that is 09:30 UTC two days later.
 1. Re-run **block B**: all 7 `OK`. If any line says "NOT in the registry", run the one-line revert below at once, then recover that digest with block G.
 2. The morning's scheduled jobs prove their images still pull. The 08:00 UTC purge shows a green check-in on the Sentry `purge` cron monitor, and the 09:15 UTC backup turns the Better Stack heartbeat green. Block B's "digest is in the registry" covers the service, whose instances pull the same digest.
 3. Re-run the `gcloud logging read` line from block C. Entries from a Google service agent are cleanup deletions. Every deleted digest must be one block C marked `WOULD DELETE`. Record what you see under V44.
@@ -361,7 +361,7 @@ gh attestation verify "oci://${GHCR_REPO}@${PINNED}" "${ATTEST_FLAGS[@]}" \
 - Once block B shows nothing pins that digest any more, remove the extra tag: `gcloud artifacts docker tags delete "${AR_PKG}:prod-recovered-${PINNED:7:12}"` (with the G2 variables set).
 - Tell the tech lead which digest was deleted and when (V44, and an incident note if users were affected).
 
-**Record:** dry-run switched **off** on **2026-11-23 23:14 UTC** by the owner. Block A: `dryRun: true`, 5 policies, 115,554,690 bytes, `POLICY OK`. Block B: 7 of 7 `OK`. Block C: 0 `WOULD DELETE` (5 versions, all kept). Block E: `dryRun: false`, 5 policies, one `UpdateRepository` entry from the owner. A and B re-run afterwards: `POLICY OK`, 7 of 7 `OK`. Next-day block F: ____ (due after 2026-11-24 09:30 UTC). Copy the date into the bootstrap-production.md Record table, row 3b.
+**Record:** dry-run switched **off** on **2026-11-23 23:14 UTC** by the owner. Block A: `dryRun: true`, 5 policies, 115,554,690 bytes, `POLICY OK`. Block B: 7 of 7 `OK`. Block C: 0 `WOULD DELETE` (5 versions, all kept). Block E: `dryRun: false`, 5 policies, one `UpdateRepository` entry from the owner. A and B re-run afterwards: `POLICY OK`, 7 of 7 `OK`. Next-day block F: ____ (due after 2026-11-25 09:30 UTC: the first 09:30 UTC at least 24 hours after block D; not yet recorded. Block B, F's item 1, has since passed 7 of 7 at the 2026-12-09 deploy). Copy the date into the bootstrap-production.md Record table, row 3b.
 
 **Verify (any time; the monthly check, §11 row 5):**
 ```sh

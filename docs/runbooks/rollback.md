@@ -1,5 +1,5 @@
 # Roll back to the previous release
-- Owner: sre · Runs: **owner** · Status: **DRAFT, pending first deploy** (must be rehearsed once right after the second deploy)
+- Owner: sre · Runs: **owner** · Status: **not yet needed in production.** Each deploy since 2026-11-25 has had a tested `rollback.sh` block ready (deploy.md "How a deploy is run"). No rehearsal is recorded yet. The current target is in deploy.md's Deploy log.
 
 ## When to use
 A release is live and users are affected (error spike, broken journey, failed smoke test), and the cause is in the new code or config, not in data. If data is wrong, see restore.md. Roll back first, debug after.
@@ -15,15 +15,22 @@ A release is live and users are affected (error spike, broken journey, failed sm
 - If the bad release's **migration itself** is the problem (wrong data or a lock), a rollback doesn't help: involve the tech lead (data-engineer). A forward fix ships as a new migration in a new release.
 
 ## Steps
+Paste one numbered step at a time and read its output before the next.
 ```sh
-export PROJECT="shoestring-prod-<suffix>" REGION="us-east1"
-export DOMAIN="<your domain>"                   # the F-10 probe needs the custom domain (run.app answers 400)
-export AR_REPO="$REGION-docker.pkg.dev/$PROJECT/shoestring/app"
+source ~/shoestring-deploy.env       # PROJECT REGION DOMAIN AR_REPO (the deploy state file; no secrets)
+#   No state file? export PROJECT="shoestring-prod-<suffix>" REGION="us-east1" DOMAIN="<your domain>"
+#                  export AR_REPO="$REGION-docker.pkg.dev/$PROJECT/shoestring/app"
+#   DOMAIN must be the custom domain: the F-10 probe needs it (run.app answers 400).
 
 # 1. Find the previous good revision (newest first; the one serving now is at the top)
 gcloud run revisions list --service shoestring --region "$REGION" --project "$PROJECT" --limit 5 \
   --format="table(metadata.name,metadata.creationTimestamp,spec.containers[0].image)"
-export PREV_REVISION="<name of the revision before the bad one>"
+export PREV_REVISION="<name of the revision before the bad one>"   # normally the one on app:prod-previous (deploy.md Deploy log)
+PREV_RELEASE=$(gcloud run revisions describe "$PREV_REVISION" --region "$REGION" --project "$PROJECT" --format=json \
+  | jq -r '.spec.containers[0].env[]? | select(.name=="APP_RELEASE") | .value')
+printf '%s' "$PREV_RELEASE" | grep -Eqx '[0-9a-f]{40}' && echo "rolling back to $PREV_REVISION, release $PREV_RELEASE" \
+  || echo "STOP: no 40-hex APP_RELEASE on '$PREV_REVISION' (mistyped name?): don't go on"
+#   The release must be the one you expect (a Deploy log row).
 
 # 1b. Its image must still be in Artifact Registry. Once the cleanup policy is live (billing-protection.md §5b),
 #     only prod-* tagged images and the newest few are kept. A revision whose image is gone cannot start.
@@ -33,7 +40,9 @@ gcloud artifacts docker images describe "$(gcloud run revisions describe "$PREV_
 #     app:prod-previous, or first restore that exact digest with billing-protection.md §5b block G
 #     (attestation-verified copy by @digest). Don't use deploy.md step 1 for this: it resolves the
 #     digest through the sha- tag, which a CI re-run can move to a different build (F-70).
-
+```
+Go on to step 2 only if step 1 printed `rolling back to …` (no STOP) and step 1b printed a sha256 digest.
+```sh
 # 2. THE ROLLBACK: one command, takes effect in seconds
 gcloud run services update-traffic shoestring --to-revisions "$PREV_REVISION=100" \
   --region "$REGION" --project "$PROJECT"
@@ -48,11 +57,17 @@ gcloud run jobs update shoestring-rewrap-mfa --image "$PREV_IMAGE" --region "$RE
 # 4. Keep the registry tags truthful (app package only; migrate:prod-current stays on the job's image)
 gcloud artifacts docker tags add "$PREV_IMAGE" "${AR_REPO}:prod-current"
 ```
-5. Check the rolled-back release on the public URL, as deploy.md step 6 does: `curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://shoestring.$DOMAIN/api/_test/reset"` prints **404** (F-10); `000` means the request never reached the app (DNS or network): re-run it, and never count it as a pass. Use the custom domain: on the `run.app` URL the app's Host check answers 400 before routing.
+5. Check the rolled-back release on the public URL, as deploy.md step 6a does. Use the custom domain: on the `run.app` URL the app's Host check answers 400 before routing.
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -m 15 -X POST "https://shoestring.$DOMAIN/api/_test/reset"   # must print 404 (F-10). 000 = never reached the app (DNS/network): re-run, never a pass
+V=$(curl -fsS -m 15 --retry 5 --retry-delay 3 "https://shoestring.$DOMAIN/api/healthz" | jq -r .version)
+printf '%s' "$PREV_RELEASE" | grep -Eqx '[0-9a-f]{40}' && [ "$V" = "$PREV_RELEASE" ] && echo "rollback version OK ($V)" || echo "STOP: public URL reports '$V', expected $PREV_RELEASE"
+```
+   Anything but 404 on `_test/reset`: tell the tech lead now (security incident, F-10).
 Traffic is now pinned to `$PREV_REVISION`. The next normal deploy's `--to-latest` un-pins it.
 
 ## Verify
-- `curl -fsS https://shoestring.<domain>/api/healthz` shows the previous release.
+- Step 5 printed `rollback version OK`: `/api/healthz` `.version` is `$PREV_RELEASE`.
 - `gcloud run services describe shoestring --region "$REGION" --project "$PROJECT" --format="yaml(status.traffic)"` shows 100% on `$PREV_REVISION`.
 - Sentry error rate drops back; the journey that broke works on your phone.
 - billing-protection.md §5b block B prints 7 `OK` lines (the jobs and `prod-current` now point at the rolled-back image).
@@ -62,7 +77,7 @@ Traffic is now pinned to `$PREV_REVISION`. The next normal deploy's `--to-latest
 ```sh
 gcloud run services update-traffic shoestring --to-latest --region "$REGION" --project "$PROJECT"
 ```
-Then restore the job images and `prod-current` tag as in deploy.md steps 6 and 7, and re-run billing-protection.md §5b block B (every line `OK`).
+Then restore the job images and `prod-current` tag as in deploy.md steps 6b and 7, and re-run billing-protection.md §5b block B (every line `OK`).
 
 ## Known limits
 - Only `prod-current`, `prod-previous` and the 3 newest app images are guaranteed to exist. To go back further, copy the older app image from GHCR again (deploy.md step 1, app image only) and deploy it normally (skip deploy.md step 3: the schema is already newer).
