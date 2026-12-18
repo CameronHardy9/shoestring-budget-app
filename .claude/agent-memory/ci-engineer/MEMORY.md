@@ -1,2 +1,2 @@
-- [Environment pitfalls](environment-pitfalls.md): bash 3.2/make 3.81, corepack, .env deny, compose, semgrep, pnpm, e2e edge IP, migrate image, GHCR visibility, image IDs by store
-- [Pipeline timings](pipeline-timings.md): setup/check/e2e/audit/image timings; full e2e 9 min; app/migrate/backup image sizes, publish archive (2026-11-17)
+- [Environment pitfalls](environment-pitfalls.md): bash 3.2/make 3.81, corepack shim PATH, .env deny, compose, semgrep, pnpm reuse vs Dependabot, e2e IP, GHCR, image IDs
+- [Pipeline timings](pipeline-timings.md): setup/check/e2e/audit/image timings; full e2e 9 min; check 1m24s, audit 36s (2026-12-18)

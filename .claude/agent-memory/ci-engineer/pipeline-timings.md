@@ -23,3 +23,5 @@ Full suites (2026-11-16, tests/ complete, e2e edge added, load avg ~10 from para
 Pre-deploy pass (2026-11-17, @shoestring/db moved to backend devDependencies, migrate image added): app image 279 MB (62.5 MB gzip, /app 49 MB; was 74 MB gzip) · migrate image 267 MB (66 MB gzip, /app 32 MB, mostly the dbmate binary), build 2 s cached / 8-13 s after a db/ change · make image-smoke 51 s warm (150 s when both images rebuild) · make check 2m35s · make audit 86s.
 
 Image publish (2026-11-17): backup image (alpine 3.24.4 + postgresql17-client 17.12, age, curl, bash) 61 MB / 17.7 MB gzip, build 4-12 s · make image-smoke 57-59 s warm with the backup checks (backup part about 5 s plus the dump round trip) · image-save.sh archive of all three images 92 MB gzip -1, 14 s · make check 2m01s · make audit 46s. First CI publish timing still unknown (download 92 MB, load, push about 150 MB compressed, 3 attestations).
+
+Deps refresh (2026-12-18, quiet machine): make check 1m24s (lint 31s, typecheck 8s, test 44s) · make audit 36s (osv 525 packages) · frontend build 0.5s + check-dist · pnpm install with a warm store 1-4 s.
