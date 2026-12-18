@@ -1,3 +1,3 @@
-- [Security rulings](project_security_rulings.md): rulings and deviations (2026-11-12 to 12-17): MFA risk, backups, RLS, CSP, SAFE_MESSAGES, GHCR, checkbook, Sentry geo
-- [Review hotspots](project_review_hotspots.md): recurring weak spots (token chains, bundle order, SDK fields, revspecs, hop paths, OIDC sub, CI caches, triggers, pasted gates)
+- [Security rulings](project_security_rulings.md): rulings and deviations (2026-11-12 to 12-18): MFA risk, backups, RLS, CSP, SAFE_MESSAGES, GHCR, checkbook, Sentry geo
+- [Review hotspots](project_review_hotspots.md): recurring weak spots (token chains, bundle order, SDK fields, revspecs, hop paths, OIDC sub, CI caches, triggers, pasted gates, Dependabot method)
 - [Findings delivery](feedback_findings_delivery.md): use Edit on FINDINGS.md; if a write is refused, return the content as text and don't work around it
