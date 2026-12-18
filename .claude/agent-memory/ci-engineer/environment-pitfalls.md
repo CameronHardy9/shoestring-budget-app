@@ -76,6 +76,9 @@ Facts verified 2026-11-12 that shaped the pipeline scripts:
 - Playwright bumps (2026-11-25):
   - A Playwright PATCH can change browsers: 1.65.0 to 1.65.1 rolled Chromium 158 to 159 (rev 1254 to 1255), WebKit unchanged at 2388. Diff `playwright-core/browsers.json` before assuming the visual baselines still match.
   - Copy the old packages out of `node_modules/.pnpm` BEFORE the install, because pnpm prunes them.
-  - Index digest: `docker buildx imagetools inspect mcr.microsoft.com/playwright:vX.Y.Z-noble`. Check that the same command returns the pinned digest for the old tag.
+  - Index digest: `docker buildx imagetools inspect mcr.microsoft.com/playwright:vX.Y.Z-noble`. Check that the same command returns the pinned digest for the old tag. Second source: anonymous `curl -sI -H 'Accept: application/vnd.oci.image.index.v1+json' https://mcr.microsoft.com/v2/playwright/manifests/<tag>` gives `docker-content-digest`.
+  - 1.65.1 to 1.65.2 (2026-12-18): browsers.json identical (chromium 1255, webkit 2388), so the baselines were kept. Dependabot's #50 lockfile also re-resolved unrelated @babel transitive deps; a local `pnpm install` changes only the playwright entries.
+  - Run e2e.sh's version check without the stack: a scratch bash script that sources lib.sh and runs the lines that compute `want`/`have`. Negative control: `git stash push .github/tools/Dockerfile`, then pop.
+  - Under nvm 24, `pnpm` is not on PATH (the shim lives in Node 20). `corepack pnpm install` works for the lockfile; for make, run `corepack enable --install-directory <scratch>/bin pnpm` and put that directory on PATH.
 - Dependabot config check: ajv against https://json.schemastore.org/dependabot-2.0.json, with a bogus key as the negative control. A dependency in several groups goes to the FIRST matching group.
 - For Sentry bumps, diff the old and new `@sentry/core/build/esm/utils/stacktrace.js`: frontend/src/observability/scrub.ts copies its 1024-character cut and `(error: ...)` replacement. frontend and backend both set defaultIntegrations: false, so a new default integration does not apply to us.
