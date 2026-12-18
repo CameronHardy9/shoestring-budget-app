@@ -14,7 +14,7 @@ Checked 2026-11-16 (sentry.io/pricing, docs.sentry.io/pricing, quotas docs). Rec
   - throttle options lack 6h
   - fingerprint is not filterable
   - event-attribute filters only work with the "new issue" and "event captured" triggers
-- Additional Sensitive Fields also remove any **value containing** the word, but only in PII fields (extra, user, request, breadcrumbs, frame vars). Messages, exception values, tags and contexts are not PII fields. Geo is derived from the IP even with IP storage off, so it needs an advanced rule to remove `$user.geo.**`.
+- Additional Sensitive Fields also remove any **value containing** the word, but only in PII fields (extra, user, request, breadcrumbs, frame vars). Messages, exception values, tags and contexts are not PII fields. Geo is derived from the IP even with IP storage off, so it needs an advanced rule to remove `$user.geo.**`. With that rule, stored events still carry a `user.geo` object whose fields are all `null` (seen on the canary); sentry-data-check.md's pass rule says "no `ip_address`; `geo` absent or all-null" since 2026-12-17 (security-reviewer to confirm on that PR).
 - You can't delete a single event: delete the issue, delete the tag key, or recreate the project.
 - The source-map token is an org token stored on GitHub environment `sentry` (main only).
 - Backend A6 message text uses **underscores** (`email_quota_threshold: …`) while the fingerprint uses hyphens (`email-quota-threshold`). Alert filters must match the underscore form.

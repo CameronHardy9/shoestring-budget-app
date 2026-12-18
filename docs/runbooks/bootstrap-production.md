@@ -10,7 +10,7 @@
 - **Never paste a secret** into a command line, chat, ticket or file. Every secret is entered at a `read -rs` prompt or moved through the clipboard straight into a store.
 - **Clipboard order** (commands that read a secret with `pbpaste`): copying the command from this runbook overwrites the clipboard. Paste the command first **without pressing Return**, then copy the secret, then press Return.
 - **The commands work in zsh (macOS default) and bash.** zsh reads `$VAR:x` as a modifier (`$VAR:s…` fails with "bad substitution"; `$VAR:e…` silently becomes a different value), so a variable directly followed by `:` is always written `${VAR}:`. Keep it that way in any command you adapt.
-- **New terminal?** `source ~/shoestring-prod.env` first. An unset variable expands to nothing without an error, and several commands below would then create resources with empty settings. Steps that depend on earlier values check them with `: "${VAR:?…}"`.
+- **New terminal?** `source ~/shoestring-prod.env` first. An unset variable expands to nothing without an error, and several commands below would then create resources with empty settings. Steps that depend on earlier values check them with a line like `[ -n "${VAR:-}" ] && echo "VAR OK" || echo "STOP: …"`. Run that line on its own and continue only after `OK`. (Don't use `: "${VAR:?…}"`: under macOS `/bin/bash` 3.2 it can fail with exit status 0, and in a pasted block the next lines run anyway.)
 
 ## 0. Tools and variables
 ```sh
@@ -406,7 +406,7 @@ gh attestation verify "oci://ghcr.io/$GH_REPO_LC-migrate@$MIGRATE_DIGEST" "${ATT
   && crane copy "ghcr.io/$GH_REPO_LC-migrate@$MIGRATE_DIGEST" "${MIGRATE_AR_REPO}:sha-$SHA"
 export MIGRATE_IMAGE="$MIGRATE_AR_REPO@$MIGRATE_DIGEST"
 crane config "$IMAGE" | jq -r '.architecture'; crane config "$MIGRATE_IMAGE" | jq -r '.architecture'   # both: amd64
-: "${SENTRY_DSN_API:?run step 11b S5 first}"     # shoestring-api DSN (not secret); purge needs it for the cron check-in
+[ -n "${SENTRY_DSN_API:-}" ] && echo "SENTRY_DSN_API OK" || echo "STOP: SENTRY_DSN_API not set: run step 11b S5 first"   # shoestring-api DSN (not secret); purge needs it for the cron check-in. Check this line ON ITS OWN first
 COMMON_ENV="NODE_ENV=production;APP_ORIGIN=https://shoestring.$DOMAIN;LOG_LEVEL=info;APP_RELEASE=$SHA;SENTRY_DSN=$SENTRY_DSN_API"
 EMAIL_ENV="EMAIL_TRANSPORT=provider;EMAIL_FROM=Shoestring <no-reply@mail.$DOMAIN>;EMAIL_DAILY_QUOTA=100"
 # The distroless images have no `node` on PATH: job commands use the absolute /nodejs/bin/node.
@@ -513,9 +513,9 @@ gcloud artifacts docker tags add "$BK_REPO@$BK_DIGEST" "${BK_REPO}:prod-backup" 
 export AGE_PUBLIC_KEY="<age1... public key from step 7>"      # not secret; the bare age1… value, no "# public key:" prefix
 export HEARTBEAT_URL="<Better Stack heartbeat URL from step 13>"  # plain config, see infra/CLAUDE.md
 # Add both lines to ~/shoestring-prod.env. Guards (they print STOP but do not halt a pasted block): an empty or malformed value would create a job that fails every night.
-# Run these three guard lines ON THEIR OWN first. Continue only if they print "age recipient OK", no error, and 1.
+# Run these three guard lines ON THEIR OWN first. Continue only if they print "age recipient OK", "HEARTBEAT_URL OK" and 1.
 case "$AGE_PUBLIC_KEY" in age1?*) [ ${#AGE_PUBLIC_KEY} -eq 62 ] && echo "age recipient OK" || echo "STOP: age recipient is not 62 characters" ;; *) echo "STOP: AGE_PUBLIC_KEY must start with age1" ;; esac
-: "${HEARTBEAT_URL:?set HEARTBEAT_URL first}"
+[ -n "${HEARTBEAT_URL:-}" ] && echo "HEARTBEAT_URL OK" || echo "STOP: set HEARTBEAT_URL first"
 # The backup URL is read by pg_dump (libpq), so it MUST carry sslrootcert=system (step 8 item 6). Prints 1, never the URL.
 # The job below pins secret version 1, so check that version (if the job pins another, check that one):
 gcloud secrets versions access 1 --secret shoestring-backup-database-url --project "$PROJECT" | grep -c 'sslmode=verify-full&sslrootcert=system'

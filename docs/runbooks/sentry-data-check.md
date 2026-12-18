@@ -1,5 +1,5 @@
 # Sentry: check that nothing sensitive arrived, and purge it if it did
-- Owner: sre · Runs: **owner** · Status: **DRAFT, pending first deploy** · Settings: observability/README.md "Sentry"; bootstrap-production.md step 11b
+- Owner: sre · Runs: **owner** · Status: **in use** (canary run at bootstrap and at the 2026-11-25 deploy) · Settings: observability/README.md "Sentry"; bootstrap-production.md step 11b
 - Policy: Sentry events may contain only requestId, opaque user ID, route template, browser, release, error type and stack frames (ARCHITECTURE "Error tracking", F-06, F-07). **Anything else is a leak**: an email, name, amount, payee, memo, budget/category/passkey name, IP address, token, cookie, query string or fragment.
 
 ## When to use
@@ -13,13 +13,14 @@ For each issue: Issues → the issue → the latest event → the **⋯** menu (
 ```sh
 F=~/Downloads/event.json
 jq '{user, request, tags, extra, contexts: (.contexts | keys?), crumbs: [.breadcrumbs.values[]? | {category, message, data}]}' "$F"
+jq '[.user.geo // {} | to_entries[] | select(.value != null)] | length' "$F"   # must print 0: geo absent, {} or all null
 grep -Eoi '[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}' "$F" | sort -u          # email addresses: expect none
 grep -Eo '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$F" | sort -u                   # IPv4 addresses: expect none (version numbers can match; check each one)
 grep -Eo '"(url|uri|abs_path|document_uri|blocked_uri)": *"[^"]*[?#][^"]*"' "$F"   # a URL with ? or #: expect none
 rm "$F"
 ```
 **Pass:**
-- `user` has at most `id`. There is no `ip_address` and no `geo`.
+- `user` has at most `id`, plus possibly a `geo` object. There is no `ip_address`. `geo` must be absent, `{}`, or every field in it `null` (Sentry adds an all-`null` `geo` object even when IP scrubbing is on; observed on the canary). The `geo` count line above must print 0. Any non-null `geo` field (country_code, city, region, subdivision) is IP-derived location, so a leak: go to step 3 and re-check the `$user.geo.**` rule. Ruling confirmed by security-reviewer 2026-12-17.
 - `request` has no `query_string`, `fragment`, `cookies`, `data`, or headers other than `User-Agent`.
 - Tags are only `requestId`, `userId`, `route`, `release`, plus Sentry's own (`environment`, `level`, `browser`, `os`, `runtime`, `handled`, `mechanism`, `monitor.slug`).
 - Breadcrumbs carry method, path and status only, never a query or a body.
@@ -45,7 +46,8 @@ Then, for each project: Issues → environment **`smoke`** (the environment pick
 ```sh
 grep -c SSCANARY ~/Downloads/canary.json      # must print 0: every synthetic sensitive value was removed
 grep -c SSCONTROL ~/Downloads/canary.json     # must print 1 or more: the event really was stored and checked
-jq '.user' ~/Downloads/canary.json            # no ip_address and no geo
+jq '.user' ~/Downloads/canary.json            # no ip_address
+jq '[.user.geo // {} | to_entries[] | select(.value != null)] | length' ~/Downloads/canary.json   # must print 0: geo absent, {} or all null
 rm ~/Downloads/canary.json
 ```
 **Or check it through the API** (no download; needs the Sentry CLI login, bootstrap-production.md step 11b "Sentry CLI"). Use the `event_id` the script printed:
@@ -54,12 +56,13 @@ export SENTRY_ORG=cameron-hardy EVENT_ID="<event_id from the canary run>"
 for p in shoestring-api shoestring-web; do      # run once per project, with that project's event_id
   sentry api "projects/$SENTRY_ORG/$p/events/$EVENT_ID/" > "$TMPDIR/canary.json" || continue
   grep -c SSCANARY "$TMPDIR/canary.json"; grep -c SSCONTROL "$TMPDIR/canary.json"; jq '.user' "$TMPDIR/canary.json"
+  jq '[.user.geo // {} | to_entries[] | select(.value != null)] | length' "$TMPDIR/canary.json"   # must print 0
 done
 rm -f "$TMPDIR/canary.json"; unset EVENT_ID
 ```
 The `|| continue` skips the project that doesn't hold this event ID. The pass rule is the same.
-- **Pass:** both counts are as stated, and `user` has no `ip_address` or `geo`. Then delete the canary issue in the **UI** (step 3, item 1) so it doesn't sit in the issue list. Deleting needs `event:admin`, which the CLI login doesn't have.
-- **Last pass: 2026-11-17, both projects** (bootstrap). That run also confirmed that Global Sensitive Fields remove a **value** containing a sensitive word under a harmless key: the canary's `extra.note` (`"payee SSCANARY-…-value-match"`) was scrubbed.
+- **Pass:** both counts are as stated, and `user` has no `ip_address`, and the `geo` count prints 0. Then delete the canary issue in the **UI** (step 3, item 1) so it doesn't sit in the issue list. Deleting needs `event:admin`, which the CLI login doesn't have.
+- **Last pass: 2026-11-25, both projects** (deploy of 8ff5dd7, Sentry SDK 11.12). Earlier pass: 2026-11-17 (bootstrap). The 2026-12-09 deploy (Sentry 11.20) skipped it: security-reviewer ruled an SDK-only bump doesn't need it. The 2026-11-17 run also confirmed that Global Sensitive Fields remove a **value** containing a sensitive word under a harmless key: the canary's `extra.note` (`"payee SSCANARY-…-value-match"`) was scrubbed.
 - **Fail:** stop. Re-check the Security & Privacy settings (bootstrap-production.md step 11b, S2 and S4). If they are correct and the canary still fails, tell the tech lead and security-reviewer **before** real users arrive.
 - The canary uses environment `smoke` and level `info`, so the production alert rules (`environment = production`) stay quiet.
 

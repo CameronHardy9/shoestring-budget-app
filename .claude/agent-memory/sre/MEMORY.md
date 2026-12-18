@@ -2,3 +2,4 @@
 - [Owner constraints](owner_constraints.md) — $0 hard, card only with caps, no staging, RPO 24h, owner runs all prod commands
 - [Sentry free plan](project_sentry_free_plan.md) — Developer limits, alert-builder pitfalls, 2026-11-17 bootstrap lessons (UI-only token, env auto-create, CLI)
 - [Local env for sre](reference_local_env.md) — gcloud authed read-only to prod, </dev/null for prompts, make check via corepack pnpm shim
+- [Deploy block pitfalls](feedback_deploy_blocks.md) — bash 3.2 `:?` exits 0, `&&` gates vs set -e, pasted vs block files, deploy log in deploy.md, fakes
